@@ -47,6 +47,7 @@ const crypto = require('crypto');
 const geoip = require('geoip-lite');
 const db = require('./db');
 const { isPlaceholderStatus } = require('./videoStatus');
+const { resolveShare, recordShareView } = require('./shareViews');
 
 const LOG_COLLECTION = process.env.WATCH_LOG_COLLECTION || 'view-durations';
 const SESSION_COLLECTION = process.env.WATCH_SESSION_COLLECTION || 'view-sessions';
@@ -465,7 +466,8 @@ function resolveIdentity(req, owner, permlinks) {
 
 /**
  * POST /api/watch/start — open a measured watch session.
- * body: { owner, permlink, type: 'legacy'|'embed', duration?, position? }
+ * body: { owner, permlink, type: 'legacy'|'embed', duration?, position?, share?, shareViewerToken? }
+ * `share` is the sharer from a share link (see shareViews.js).
  * `duration` (player.duration()) is preferred for %/heatmap alignment; `position`
  * is where playback currently is (non-zero if the viewer opened at a timestamp).
  */
@@ -563,6 +565,24 @@ async function watchStart(req, res) {
     // on the session for the same reason: the credit is decided from beats we
     // time ourselves, so the identity has to be fixed when the session opens.
     const incViewer = incubationName(req.body?.incubationViewer);
+    // A share link (share bounties, see shareViews.js). Its own token, separate from
+    // viewerToken: proving who is watching for a share must not start storing a
+    // name on the session for somebody who never opted into rewards. Only the
+    // verdict (signed or not) and a per-day hash are kept.
+    const shareSigned = req.body?.share
+      ? verifyViewerToken(req.body?.shareViewerToken, { owner, permlinks: [permlink, keyPermlink] })
+      : null;
+    const shareInfo = req.body?.share
+      ? resolveShare({
+        share: req.body.share,
+        signedViewer: shareSigned?.viewer || null,
+        claimedViewer: viewer || viewerName(req.body?.viewer) || null,
+        owner,
+        permlink: keyPermlink,
+        ip: clientIp(req),
+        now: now.getTime(),
+      })
+      : null;
 
     await database.collection(SESSION_COLLECTION).insertOne({
       sid,
@@ -595,6 +615,7 @@ async function watchStart(req, res) {
       rateBeats: 0,
       startedAt: now,
       lastBeatAt: now,
+      ...(shareInfo || {}),
       // Generous TTL: a few video-lengths so a paused tab can resume.
       expiresAt: new Date(Date.now() + durationMs * 4 + 5 * 60 * 1000),
     });
@@ -744,6 +765,7 @@ async function watchBeat(req, res) {
 
     await recordViewerReward(database, s, { watchedPct, contentSeconds }, viewerIpHashes(clientIp(req)));
     await recordIncubationWatch(database, s, { contentSeconds: visibleContentSeconds });
+    await recordShareView(database, s, { visibleContentSeconds, sessionCollection: SESSION_COLLECTION });
 
     res.json({ watchedSeconds, contentSeconds, watchedPct, videoDuration, position: curPos });
   } catch (error) {
