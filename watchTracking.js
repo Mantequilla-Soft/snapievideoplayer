@@ -580,6 +580,8 @@ async function watchStart(req, res) {
         owner,
         permlink: keyPermlink,
         ip: clientIp(req),
+        source: normalizeSource(req.body?.source),
+        origin: req.headers?.origin,
         now: now.getTime(),
       })
       : null;

@@ -26,6 +26,12 @@
  *   - the user agent, so the checker can drop crawlers with its own filter.
  *   No viewer name is stored, signed in or not.
  *
+ * 🚨 ONLY A WATCH ON 3SPEAK.TV COUNTS (owner, 2026-11-29), never this player embedded
+ * on another site. The session must say it came from the site (`source: '3speak'`)
+ * AND the browser's Origin header must be one of SHARE_ORIGINS. An embed elsewhere
+ * runs from the player's own origin or the host page's, and a browser cannot fake
+ * that header.
+ *
  * Nothing counts when there is no hash secret: without one every anonymous viewer
  * would look new, and a reload loop would be a farm.
  *
@@ -35,6 +41,8 @@
  *   SHARE_MIN_PCT            default 80: a video shorter than the bar counts once
  *                            this much of it was watched, so a 20 s Short can count
  *   SHARE_HASH_SECRET        falls back to IP_HASH_SECRET, then VIEW_IP_HASH_SECRET
+ *   SHARE_ORIGINS            hosts a counted watch may come from,
+ *                            default 3speak.tv,www.3speak.tv
  */
 const crypto = require('crypto');
 
@@ -48,6 +56,19 @@ const NAME_RE = /^[a-z][a-z0-9.-]{2,15}$/;
 
 // The view counter's secret is on every player box; the inputs here start with
 // `share:`, so these hashes never equal one made for anything else.
+const allowedHosts = () => new Set(String(process.env.SHARE_ORIGINS || '3speak.tv,www.3speak.tv')
+  .split(',').map((h) => h.trim().toLowerCase()).filter(Boolean));
+
+/** Is this Origin header 3speak.tv (or another host in SHARE_ORIGINS)? */
+function fromSite(origin) {
+  try {
+    const u = new URL(String(origin || ''));
+    return u.protocol === 'https:' && allowedHosts().has(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 const secret = () => process.env.SHARE_HASH_SECRET || process.env.IP_HASH_SECRET || process.env.VIEW_IP_HASH_SECRET || '';
 const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 const name = (v) => String(v || '').trim().toLowerCase().replace(/^@/, '');
@@ -62,12 +83,15 @@ const name = (v) => String(v || '').trim().toLowerCase().replace(/^@/, '');
  * @param {string} a.owner          the video's owner
  * @param {string} a.permlink       the video's key permlink
  * @param {string} a.ip             the viewer's address (used here, never stored)
+ * @param {string} a.source         the session's source ('3speak' for the site)
+ * @param {string} a.origin         the request's Origin header
  * @param {number} [a.now]
  * @returns {{share, shareKey, shareSigned, shareDay}|null}
  */
-function resolveShare({ share, signedViewer, claimedViewer, owner, permlink, ip, now = Date.now() }) {
+function resolveShare({ share, signedViewer, claimedViewer, owner, permlink, ip, source, origin, now = Date.now() }) {
   const sharer = name(share);
   if (!NAME_RE.test(sharer)) return null;
+  if (source !== '3speak' || !fromSite(origin)) return null;
   const o = name(owner);
   // The creator sharing their own video would only be paid back their own money.
   if (sharer === o) return null;
@@ -155,4 +179,4 @@ async function recordShareView(database, s, { visibleContentSeconds, sessionColl
   }
 }
 
-module.exports = { resolveShare, recordShareView, threshold, SHARE_VIEWS_COLLECTION: COLLECTION };
+module.exports = { resolveShare, recordShareView, threshold, fromSite, SHARE_VIEWS_COLLECTION: COLLECTION };

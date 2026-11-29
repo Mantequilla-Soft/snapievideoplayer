@@ -35,10 +35,12 @@ afterAll(async () => {
   await closeTestDb();
 });
 
+// A watch on 3speak.tv: the site's fetch carries its Origin.
+const SITE = { ...HEADERS, origin: 'https://3speak.tv' };
 const views = () => rows('share_views');
 const token = (v) => mintToken({ v, a: '3speak', p: 'badadib/abc123', secret: TOKEN_SECRET });
 
-async function watch(to, body = {}, headers = HEADERS, beat = {}) {
+async function watch(to, body = {}, headers = SITE, beat = {}) {
   const s = (await d.start({ source: '3speak', share: 'alice', ...body }, headers)).body;
   await d.play(s, 0, to, { headers, ...beat });
   return s;
@@ -46,7 +48,7 @@ async function watch(to, body = {}, headers = HEADERS, beat = {}) {
 
 describe('a share view', () => {
   it('is written once 30 s were watched on screen, and only once', async () => {
-    const s = (await d.start({ source: '3speak', share: '@Alice' })).body;
+    const s = (await d.start({ source: '3speak', share: '@Alice' }, SITE)).body;
     await d.play(s, 0, 25);
     expect(await views()).toEqual([]);
     await d.play(s, 25, 30);
@@ -63,14 +65,14 @@ describe('a share view', () => {
   });
 
   it('counts on-screen time only: beats from a hidden tab do not get there', async () => {
-    await watch(60, {}, HEADERS, { hidden: true });
+    await watch(60, {}, SITE, { hidden: true });
     expect(await views()).toEqual([]);
   });
 
   it('a video shorter than the bar counts at 80% of it', async () => {
     await resetDb();
     await seedVideo({ duration: 20 });
-    const s = (await d.start({ source: '3speak', share: 'alice' })).body;
+    const s = (await d.start({ source: '3speak', share: 'alice' }, SITE)).body;
     await d.play(s, 0, 15, { step: 5 });
     expect(await views()).toEqual([]);
     await d.play(s, 15, 20, { step: 5 });
@@ -82,7 +84,7 @@ describe('a share view', () => {
     await watch(30);
     const [a, b] = await views();
     expect(a.key).toBe(b.key);
-    await watch(30, {}, { ...HEADERS, 'x-real-ip': '198.51.100.9' });
+    await watch(30, {}, { ...SITE, 'x-real-ip': '198.51.100.9' });
     expect((await views())[2].key).not.toBe(a.key);
     tick(24 * 3600 * 1000);
     await watch(30);
@@ -91,7 +93,7 @@ describe('a share view', () => {
 
   it('a proven signed-in viewer is marked signed and keyed by login, whatever the connection', async () => {
     await watch(30, { shareViewerToken: token('bob') });
-    await watch(30, { shareViewerToken: token('bob') }, { ...HEADERS, 'x-real-ip': '198.51.100.9' });
+    await watch(30, { shareViewerToken: token('bob') }, { ...SITE, 'x-real-ip': '198.51.100.9' });
     const [a, b] = await views();
     expect(a.signed).toBe(true);
     expect(a.key).toBe(b.key);
@@ -109,6 +111,25 @@ describe('a share view', () => {
 });
 
 describe('no share view', () => {
+  it('unless it was watched on 3speak.tv: not an embed, not another site, not without an Origin', async () => {
+    await watch(40, { source: 'player' });                                   // the embed iframe
+    await watch(40, {}, { ...HEADERS, origin: 'https://othersite.example' });
+    await watch(40, {}, { ...HEADERS, origin: 'http://3speak.tv' });
+    await watch(40, {}, { ...HEADERS, origin: 'not a url' });
+    await watch(40, {}, HEADERS);                                            // curl, no Origin
+    expect(await views()).toEqual([]);
+  });
+
+  it('SHARE_ORIGINS adds a host (a preview site)', async () => {
+    process.env.SHARE_ORIGINS = '3speak.tv, preview.3speak.tv';
+    try {
+      await watch(40, {}, { ...HEADERS, origin: 'https://preview.3speak.tv' });
+      expect(await views()).toHaveLength(1);
+    } finally {
+      delete process.env.SHARE_ORIGINS;
+    }
+  });
+
   it('without a share, or with one that is not a Hive name', async () => {
     const plain = (await d.start({ source: '3speak' })).body;
     await d.play(plain, 0, 40);
@@ -142,7 +163,7 @@ describe('no share view', () => {
   });
 
   it('a failing write never breaks the beat', async () => {
-    const s = (await d.start({ source: '3speak', share: 'alice' })).body;
+    const s = (await d.start({ source: '3speak', share: 'alice' }, SITE)).body;
     const database = (await import('../../helpers/mongo.js')).testDb;
     const dbh = await database();
     await dbh.createCollection('share_views').catch(() => {});
