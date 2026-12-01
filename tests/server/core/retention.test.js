@@ -128,6 +128,57 @@ describe('scheduling', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  it('the scheduled pass runs two minutes after start, then again a day later', async () => {
+    vi.stubEnv('RETENTION_JOB', '');
+    const vd = await col('view-durations');
+    await vd.insertOne({ sid: 'old', updatedAt: new Date(Date.now() - 400 * DAY) });
+    // Each pass ends with a log line when it did something. Waiting for it (not just
+    // the delete) means no pass is still running when the next step or test starts.
+    const passes = () => console.log.mock.calls.filter((c) => /^\[retention\] .*deleted 1 watch-stat rows/.test(c[0])).length;
+    // No setTimeout spy here: spying on the fake one leaves it behind after the test.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      retention.start();
+      await vi.advanceTimersByTimeAsync(2 * 60 * 1000 - 1);
+      expect(passes()).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(passes()).toBe(1));
+      expect(await vd.countDocuments()).toBe(0);
+
+      // The pass re-armed the timer: a day later the next one runs.
+      await vd.insertOne({ sid: 'old2', updatedAt: new Date(Date.now() - 400 * DAY) });
+      await vi.advanceTimersByTimeAsync(DAY);
+      await vi.waitFor(() => expect(passes()).toBe(2));
+      expect(await vd.countDocuments()).toBe(0);
+    } finally {
+      retention.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('a failing scheduled pass is logged, not thrown', async () => {
+    vi.stubEnv('RETENTION_JOB', '');
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(db, 'getDb').mockImplementation(() => { throw new Error('not connected'); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      retention.start();
+      await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+    } finally {
+      retention.stop();
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(err).toHaveBeenCalledWith('[retention] failed:', 'not connected'));
+  });
+
+  it('pauses between one-day steps when RETENTION_PAUSE_MS is set', async () => {
+    vi.stubEnv('RETENTION_PAUSE_MS', '1');
+    await seedView(368);
+    await seedView(366);
+    const r = await retention.runOnce(NOW);
+    expect(r.hashesCleared).toBe(2);
+  });
+
   it('start() schedules the first pass, once', () => {
     vi.stubEnv('RETENTION_JOB', '');
     const spy = vi.spyOn(global, 'setTimeout');
