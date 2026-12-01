@@ -28,6 +28,8 @@ Object.assign(process.env, {
   MONGODB_COLLECTION_LEGACY: 'videos',
   MONGODB_COLLECTION_VIEWS: 'views',
   PUBLIC_BASE_URL: 'https://player.test',
+  // server.js starts the daily retention job; retention.test.js drives it directly.
+  RETENTION_JOB: 'off',
 });
 
 globalThis.fetch = async (url) => {
