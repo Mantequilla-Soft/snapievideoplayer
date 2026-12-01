@@ -4,7 +4,7 @@ import { stubFetch, flush } from './_helpers/fetchStub.js';
 vi.mock('hls.js', async () => ({ default: (await import('./_helpers/fakeHls.js')).FakeHls }));
 const { FakeHls } = await import('./_helpers/fakeHls.js');
 const { playLivePreroll } = await import('../../../src/livePreroll.js');
-const { CAP_ID, recentAdKeys } = await import('../../../src/adBreak.js');
+const { CAP_ID, recentAdKeys, clearRecentAds } = await import('../../../src/adBreak.js');
 
 const SID = 'c'.repeat(32);
 const MANIFEST = `https://checker.3speak.tv/m/${SID}/short.m3u8`;
@@ -63,6 +63,7 @@ beforeEach(() => {
   wrapper.appendChild(video);
   FakeHls.reset();
   localStorage.clear();
+  clearRecentAds();
 });
 
 afterEach(() => { vi.useRealTimers(); });

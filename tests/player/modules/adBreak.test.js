@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   createAdBreak, AD_COUNTDOWN_FROM, AD_BILLABLE_SECONDS, AD_BASE, CAP_ID, recentAdKeys, rememberAdSeen,
+  recentAdTimes, clearRecentAds,
 } from '../../../src/adBreak.js';
 import { stubFetch, flush } from './_helpers/fetchStub.js';
 
@@ -44,9 +45,9 @@ function play(ab, from, to, step = 0.25) {
   for (let t = from; t <= to + 1e-9; t += step) ab.noteTime(Math.round(t * 1000) / 1000);
 }
 
-const seenList = () => JSON.parse(localStorage.getItem(SEEN_KEY) || '{}');
+const seenList = () => recentAdTimes();
 
-beforeEach(() => { localStorage.clear(); });
+beforeEach(() => { localStorage.clear(); clearRecentAds(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('module exports', () => {
@@ -93,6 +94,21 @@ describe('the recently-seen ads list', () => {
 
   it('ignores a call with nothing usable in it', () => {
     rememberAdSeen('', null, 3);
+    expect(recentAdKeys()).toEqual([]);
+  });
+
+  it('never writes the list to the browser (memory only, no consent banner here)', () => {
+    const spy = vi.spyOn(Storage.prototype, 'setItem');
+    rememberAdSeen('ad-1');
+    expect(recentAdKeys()).toEqual(['ad-1']);
+    expect(localStorage.getItem(SEEN_KEY)).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('deletes a copy an older build saved, when the player loads', async () => {
+    localStorage.setItem(SEEN_KEY, '{"old":1}');
+    vi.resetModules();
+    await import('../../../src/adBreak.js');
     expect(localStorage.getItem(SEEN_KEY)).toBeNull();
   });
 
@@ -106,15 +122,15 @@ describe('the recently-seen ads list', () => {
     expect(recentAdKeys()).toEqual(['new']);
   });
 
-  it('treats unreadable storage as an empty list', () => {
-    localStorage.setItem(SEEN_KEY, '{not json');
+  it('ignores whatever is in the browser storage', () => {
+    localStorage.setItem(SEEN_KEY, '{"stored":9999999999999}');
     expect(recentAdKeys()).toEqual([]);
   });
 
-  it('never throws when storage refuses writes', () => {
-    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
-    expect(() => rememberAdSeen('ad-1')).not.toThrow();
-    expect(spy).toHaveBeenCalled();
+  it('clearRecentAds forgets everything', () => {
+    rememberAdSeen('a');
+    clearRecentAds();
+    expect(recentAdKeys()).toEqual([]);
   });
 });
 
