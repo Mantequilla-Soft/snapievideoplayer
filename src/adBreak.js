@@ -84,7 +84,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * kept its own copy of adBreak and never sent the list, so the same spot came back
  * over and over while the watch page had already stopped repeating.
  *
- * Stored as opaque `adKey`s with the time each was seen. Not viewing history: it says
+ * 🚨 MEMORY ONLY (owner, 2026-12-01). This player runs on other people's sites, with
+ * no consent banner of its own, and remembering which ads a viewer saw is not
+ * "strictly necessary" device storage under the ePrivacy rules. So the list lives in
+ * this page load only, and a copy an older build saved in localStorage is deleted on
+ * load. The 3speak.tv site keeps its own copy, behind its banner's optional choice.
+ *
+ * Kept as opaque `adKey`s with the time each was seen. Not viewing history: it says
  * which ADVERTS were shown, never which videos were watched, and entries expire on
  * their own inside the cap window. Sending it can only cost the viewer ads, never
  * earn them extra, which is why the server accepts it without trusting it.
@@ -96,14 +102,30 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SEEN_KEY = '3speak-ads-seen';
 const SEEN_MINUTES = 15;   // matches AD_FREQUENCY_CAP_MINUTES on the server
 
+const memorySeen = {};
+// An older build saved the list in the browser: delete that copy.
+try { localStorage.removeItem(SEEN_KEY); } catch { /* storage disabled */ }
+
 function readSeen() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}');
-    const cutoff = Date.now() - SEEN_MINUTES * 60 * 1000;
-    const out = {};
-    for (const [k, t] of Object.entries(raw)) if (Number(t) > cutoff) out[k] = Number(t);
-    return out;
-  } catch { return {}; }
+  const cutoff = Date.now() - SEEN_MINUTES * 60 * 1000;
+  const out = {};
+  for (const [k, t] of Object.entries(memorySeen)) if (t > cutoff) out[k] = t;
+  return out;
+}
+
+function writeSeen(seen) {
+  for (const k of Object.keys(memorySeen)) delete memorySeen[k];
+  Object.assign(memorySeen, seen);
+}
+
+/** Each recently seen ad with the time it was seen (a copy). */
+function recentAdTimes() {
+  return readSeen();
+}
+
+/** Forget every recently seen ad. */
+function clearRecentAds() {
+  writeSeen({});
 }
 
 function recentAdKeys() {
@@ -120,22 +142,18 @@ function recentAdKeys() {
 function rememberAdSeenFor(minutes, key) {
   const m = Number(minutes);
   if (!(m > 0) || m >= SEEN_MINUTES || typeof key !== 'string' || !key) { rememberAdSeen(key); return; }
-  try {
-    const seen = readSeen();
-    seen[key] = Date.now() - (SEEN_MINUTES - m) * 60 * 1000;
-    localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
-  } catch { /* storage unavailable — the server still caps a signed-in viewer */ }
+  const seen = readSeen();
+  seen[key] = Date.now() - (SEEN_MINUTES - m) * 60 * 1000;
+  writeSeen(seen);
 }
 
 function rememberAdSeen(...keys) {
   const flat = keys.flat().filter((k) => typeof k === 'string' && k);
   if (!flat.length) return;
-  try {
-    const seen = readSeen();
-    const now = Date.now();
-    for (const k of flat) seen[k] = now;
-    localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
-  } catch { /* storage unavailable — the server still caps a signed-in viewer */ }
+  const seen = readSeen();
+  const now = Date.now();
+  for (const k of flat) seen[k] = now;
+  writeSeen(seen);
 }
 
 const CAP_ID = (() => {
@@ -151,7 +169,7 @@ const CAP_ID = (() => {
 /* For the live-stream pre-roll (livePreroll.js), which runs outside the Video.js
  * player and its break logic but must ask with the same cap id and the same
  * "already seen" list, so the checker caps it like every other spot. */
-export { AD_BASE, CAP_ID, recentAdKeys, rememberAdSeen };
+export { AD_BASE, CAP_ID, recentAdKeys, rememberAdSeen, recentAdTimes, clearRecentAds };
 
 export function createAdBreak() {
   let session = null;      // { sid, position, durationSeconds, label, advertiser, brand }
