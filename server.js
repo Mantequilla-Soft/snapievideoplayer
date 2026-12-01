@@ -7,6 +7,7 @@ require('dotenv').config();
 
 const db = require('./db');
 const watchTracking = require('./watchTracking');
+const retention = require('./retention');
 const { audioEmbedFields } = require('./audioEmbed');
 const { videoPlaylist } = require('./videoPlaylist');
 
@@ -1493,7 +1494,10 @@ async function startServer() {
   try {
     // Connect to MongoDB
     await db.connect();
-    
+
+    // Daily: delete year-old watch statistics, clear year-old view IP hashes.
+    retention.start();
+
     // Start Express server
     app.listen(PORT, () => {
       console.log(`✓ Server running on http://localhost:${PORT}`);
