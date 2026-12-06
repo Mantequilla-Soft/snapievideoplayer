@@ -2055,3 +2055,47 @@ body.layout-fill .player-wrapper.has-playlist-dock > .vjs-playlist-dock {
   color: #6db3ff;
   font-weight: 600;
 }
+
+/* ── Double tap to skip (doubleTapSeek.js) ──
+ * touch-action: manipulation turns off the browser's double-tap zoom on the player,
+ * which would otherwise eat the second tap (and add a 300ms delay to every tap). */
+.video-js {
+  touch-action: manipulation;
+}
+
+.video-js .vjs-dtap-ripple {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 35%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.12);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease-out;
+  z-index: 2;
+}
+
+.video-js .vjs-dtap-back {
+  left: 0;
+  border-radius: 0 50% 50% 0 / 0 50% 50% 0;
+}
+
+.video-js .vjs-dtap-forward {
+  right: 0;
+  border-radius: 50% 0 0 50% / 50% 0 0 50%;
+}
+
+.video-js .vjs-dtap-ripple.vjs-dtap-show {
+  opacity: 1;
+  transition: none;
+}
+
+.video-js .vjs-dtap-label {
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}

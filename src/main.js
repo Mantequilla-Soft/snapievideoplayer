@@ -8,6 +8,7 @@ import { initCaptionUI, updateOverlay, onSubtitleUpdate } from './captionUI';
 import { setTipVideo } from './tipButton';
 import { createScrubPreview } from './scrubPreview';
 import { createHeatmap } from './heatmapBar';
+import { createDoubleTapSeek } from './doubleTapSeek';
 import { createAdBreak } from './adBreak';
 import { createTimelineUI } from './timelineUI';
 import { sanitizeTimeline } from '../timeline.js';
@@ -308,6 +309,24 @@ function initializePlayer() {
       }
     } catch (e) {
       console.warn('Scrub preview init failed:', e);
+    }
+  }
+
+  /* Double tap left / right of the picture to skip 10s back / forward (touch only).
+   * Same rule as the keyboard guard further down: nothing that moves the playhead
+   * while a spot or its countdown is running. Not in TV mode (remote, no touch) and
+   * not without controls, where the embedder asked for a player you cannot drive. */
+  if (shouldShowControls && !isTVMode) {
+    try {
+      createDoubleTapSeek(player, {
+        canSeek: () => {
+          if (!adBreak.active) return true;
+          const t = player.currentTime();
+          return !adBreak.isInside(t) && !adBreak.seekLocked(t);
+        },
+      });
+    } catch (e) {
+      console.warn('Double tap seek init failed:', e);
     }
   }
 
