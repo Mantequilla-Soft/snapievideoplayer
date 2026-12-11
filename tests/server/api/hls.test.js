@@ -57,6 +57,36 @@ function gateways(map) {
   });
 }
 
+/** A supertest parser that keeps the raw body, whatever its type. */
+const asBuffer = (r, cb) => {
+  const chunks = [];
+  r.on('data', (c) => chunks.push(c));
+  r.on('end', () => cb(null, Buffer.concat(chunks)));
+};
+
+const MB2 = 2 * 1024 * 1024; // the default HLS_MAX_PLAYLIST_BYTES
+const PROXY_CAP = 100000;    // IPFS_PROXY_MAX_BYTES in the test env
+
+/**
+ * A body that sends `first` (when given), then `chunk` again and again until the
+ * reader cancels it. `log` records the bytes handed out and whether it was cancelled.
+ */
+function endless(chunk, { first = null, headers = {} } = {}) {
+  const bytes = (c) => (typeof c === 'string' ? new TextEncoder().encode(c) : c);
+  const log = { pulled: 0, cancelled: false };
+  let pending = first;
+  const response = () => new Response(new ReadableStream({
+    pull(c) {
+      const next = bytes(pending ?? chunk);
+      pending = null;
+      log.pulled += next.byteLength;
+      c.enqueue(next);
+    },
+    cancel() { log.cancelled = true; },
+  }), { headers });
+  return { log, response };
+}
+
 describe('GET /hls: input guard', () => {
   it.each([
     ['no u', ''],
@@ -241,6 +271,83 @@ describe('GET /hls: gateway race', () => {
   });
 });
 
+describe('GET /hls: playlist body', () => {
+  /** The hot zone answers `hot`; the next CORS gateway has the real master. */
+  const fromHot = (hot) => gateways({ [at(HOT, 'manifest.m3u8')]: hot, [at(BCDN, 'manifest.m3u8')]: MASTER });
+  const get = () => request(app).get(`/hls?u=${enc(at(HOT, 'manifest.m3u8'))}`);
+
+  it('accepts a byte order mark and leading whitespace, and serves the playlist without them', async () => {
+    fromHot(`\uFEFF\r\n  ${MASTER}`);
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.headers['x-snapie-source']).toBe(at(HOT, 'manifest.m3u8'));
+    expect(res.text.startsWith('#EXTM3U\n#EXT-X-VERSION:3\n')).toBe(true);
+  });
+
+  it.each([
+    ['#EXTM3U later in the body', `<html>${MASTER}</html>`],
+    ['a body too short to start with #EXTM3U', '#EXT'],
+    ['whitespace only', ' \r\n '],
+    ['no body at all', () => new Response(null, { status: 200 })],
+  ])('a miss: %s', async (_label, hot) => {
+    fromHot(hot);
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.headers['x-snapie-source']).toBe(at(BCDN, 'manifest.m3u8'));
+  });
+
+  it('a body that does not start like a playlist is dropped after its first chunk', async () => {
+    const big = endless(new Uint8Array(64 * 1024));
+    fromHot(() => big.response());
+    const res = await get();
+    expect(res.headers['x-snapie-source']).toBe(at(BCDN, 'manifest.m3u8'));
+    expect(big.log.cancelled).toBe(true);
+    expect(big.log.pulled).toBeLessThanOrEqual(3 * 64 * 1024);
+  });
+
+  it('a declared length over the cap is a miss, and the body is not read', async () => {
+    const big = endless('#EXTM3U\n', { headers: { 'content-length': String(MB2 + 1) } });
+    fromHot(() => big.response());
+    const res = await get();
+    expect(res.headers['x-snapie-source']).toBe(at(BCDN, 'manifest.m3u8'));
+    expect(big.log.cancelled).toBe(true);
+    expect(big.log.pulled).toBeLessThan(64);
+  });
+
+  it('a playlist that runs past the cap without a length is cut off there', async () => {
+    const line = `#EXT-X-PAD:${'x'.repeat(64 * 1024 - 13)}\n`;
+    const big = endless(line, { first: '#EXTM3U\n' });
+    fromHot(() => big.response());
+    const res = await get();
+    expect(res.headers['x-snapie-source']).toBe(at(BCDN, 'manifest.m3u8'));
+    expect(big.log.cancelled).toBe(true);
+    expect(big.log.pulled).toBeGreaterThan(MB2);
+    expect(big.log.pulled).toBeLessThanOrEqual(MB2 + 3 * 64 * 1024);
+  });
+
+  it('a playlist just under the cap is served', async () => {
+    const pad = `#EXT-X-PAD:${'x'.repeat(MB2 - MASTER.length - 64)}\r\n`;
+    fromHot(`${MASTER}${pad}`);
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.headers['x-snapie-source']).toBe(at(HOT, 'manifest.m3u8'));
+  });
+
+  it('reading the body counts against HLS_FETCH_TIMEOUT_MS', async () => {
+    // Starts like a playlist, then stalls until the fetch is aborted (as real fetch does).
+    fromHot((init) => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('#EXTM3U\n'));
+        init.signal.addEventListener('abort', () => c.error(new Error('aborted')));
+      },
+    })));
+    const t0 = Date.now();
+    const res = await get();
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(950);
+    expect(res.headers['x-snapie-source']).toBe(at(BCDN, 'manifest.m3u8'));
+  });
+});
+
 describe('GET /seg/:name', () => {
   const PROBE = 256 * 1024;
   const big = () => new Response(new Uint8Array(PROBE + 10), { status: 206 });
@@ -368,21 +475,82 @@ describe('GET /ipfs-proxy', () => {
     expect(res.headers['x-private']).toBeUndefined();
     expect(res.headers['cache-control']).toBe('public, max-age=31536000, immutable');
     expect(res.headers['access-control-allow-origin']).toBe('*');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['content-security-policy']).toBe("sandbox; default-src 'none'");
     expect(Buffer.compare(res.body, bytes)).toBe(0);
   });
 
   it.each([
     ['init.m4s', 'video/iso.segment'], ['v.mp4', 'video/mp4'], ['subs.vtt', 'text/vtt'], ['k.key', 'application/octet-stream'],
+    ['a.m4a', 'audio/mp4'], ['a.aac', 'audio/aac'], ['A.MP3', 'audio/mpeg'], ['index.m3u8', 'application/vnd.apple.mpegurl'],
   ])('types %s as %s', async (file, type) => {
     installFetch(() => text('x', 200, { 'content-type': 'application/x-whatever' }));
     const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, file))}`);
     expect(res.headers['content-type']).toMatch(new RegExp(`^${type.replace('/', '\\/')}`));
   });
 
-  it('keeps the upstream type for an extension it does not know', async () => {
-    installFetch(() => text('x', 200, { 'content-type': 'image/jpeg' }));
-    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, 'thumb.jpg'))}`);
-    expect(res.headers['content-type']).toBe('image/jpeg');
+  it.each([
+    ['thumb.jpg', 'image/jpeg', 'image/jpeg'],
+    ['clip.webm', 'video/webm; codecs=vp9', 'video/webm'],
+    ['raw', 'application/octet-stream', 'application/octet-stream'],
+    ['list', 'audio/x-mpegurl', 'application/vnd.apple.mpegurl'],
+    ['film.mkv', 'video/x-matroska', 'application/octet-stream'],
+    ['pic.bmp', 'image/bmp', 'application/octet-stream'],
+    ['nothing', '', 'application/octet-stream'],
+    // An extension named like an Object property is no known extension.
+    ['a.constructor', 'image/png', 'image/png'],
+  ])('without a known extension, %s sent as "%s" is served as %s', async (file, upstreamType, type) => {
+    installFetch(() => new Response(new Uint8Array([1, 2, 3]), { headers: upstreamType ? { 'content-type': upstreamType } : {} }));
+    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, file))}`);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe(type);
+  });
+
+  it.each([
+    ['page', 'text/html; charset=utf-8'],
+    ['page', 'application/xhtml+xml'],
+    ['code', 'application/javascript'],
+    ['code', 'text/javascript'],
+    ['pic', 'image/svg+xml'],
+    ['data', 'application/xml'],
+    ['data', 'application/json'],
+    ['note', 'text/plain'],
+    ['doc', 'application/pdf'],
+    // Markup is refused whatever the file is called (a directory listing, an error page).
+    ['480p/a.ts', 'text/html'],
+    ['v.mp4', 'image/svg+xml'],
+    ['subs.vtt', 'text/xml'],
+  ])('refuses %s sent as %s, from every gateway', async (file, upstreamType) => {
+    const f = installFetch(() => text('<p>not media</p>', 200, { 'content-type': upstreamType }));
+    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, file))}`);
+    expect(res.status).toBe(502);
+    expect(res.text).toBe('ipfs-proxy: no gateway served this object (not media)');
+    expect(res.headers['content-type']).toBe('text/plain; charset=utf-8');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['content-security-policy']).toBe("sandbox; default-src 'none'");
+    expect(calledUrls(f)).toHaveLength(4);
+  });
+
+  it('after a refused answer, serves the object from the next gateway', async () => {
+    installFetch((url) => {
+      if (url === at(SUPER, 'raw')) return text('<p>gateway page</p>', 200, { 'content-type': 'text/html' });
+      if (url === at(HOT, 'raw')) return text('bytes', 200, { 'content-type': 'application/octet-stream' });
+      return undefined;
+    });
+    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, 'raw'))}`).buffer(true).parse(asBuffer);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('application/octet-stream');
+    expect(res.body.toString()).toBe('bytes');
+  });
+
+  it('sends nosniff and the sandbox CSP on errors too', async () => {
+    installFetch(() => text('', 404));
+    for (const qs of ['', `?u=${enc(at(SUPER, '480p/g.ts'))}`]) {
+      const res = await request(app).get(`/ipfs-proxy${qs}`);
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['content-security-policy']).toBe("sandbox; default-src 'none'");
+    }
   });
 
   it('forwards Range and answers 206 with the upstream range headers', async () => {
@@ -406,12 +574,12 @@ describe('GET /ipfs-proxy', () => {
     const f = installFetch((url) => {
       if (url === at(SUPER, '480p/d.bin')) return text('', 500);
       if (url === at(HOT, '480p/d.bin')) throw new Error('ECONNRESET');
-      if (url === at(BCDN, '480p/d.bin')) return text('from-bcdn');
+      if (url === at(BCDN, '480p/d.bin')) return text('from-bcdn', 200, { 'content-type': 'application/octet-stream' });
       return undefined;
     });
-    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, '480p/d.bin'))}`);
+    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, '480p/d.bin'))}`).buffer(true).parse(asBuffer);
     expect(res.status).toBe(200);
-    expect(res.text).toBe('from-bcdn');
+    expect(res.body.toString()).toBe('from-bcdn');
     expect(calledUrls(f)).toEqual([at(SUPER, '480p/d.bin'), at(HOT, '480p/d.bin'), at(BCDN, '480p/d.bin')]);
   });
 
@@ -430,10 +598,10 @@ describe('GET /ipfs-proxy', () => {
   });
 
   it('an empty upstream body ends the response cleanly', async () => {
-    installFetch(() => new Response(null, { status: 200, headers: { 'content-type': 'text/plain' } }));
-    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, 'empty'))}`);
+    installFetch(() => new Response(null, { status: 200, headers: { 'content-type': 'application/octet-stream' } }));
+    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, 'empty'))}`).buffer(true).parse(asBuffer);
     expect(res.status).toBe(200);
-    expect(res.text).toBe('');
+    expect(res.body).toHaveLength(0);
   });
 
   it('502 when the upstream body errors before any byte', async () => {
@@ -451,6 +619,62 @@ describe('GET /ipfs-proxy', () => {
       },
     })));
     await expect(request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, 'cut.bin'))}`)).rejects.toThrow();
+  });
+
+  it('refuses an object whose length is over IPFS_PROXY_MAX_BYTES, without reading it or asking elsewhere', async () => {
+    const big = endless(new Uint8Array(1024), { headers: { 'content-length': String(PROXY_CAP + 1) } });
+    const f = installFetch(() => big.response());
+    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, '480p/big.ts'))}`);
+    expect(res.status).toBe(502);
+    expect(res.text).toBe('ipfs-proxy: object too large');
+    expect(calledUrls(f)).toHaveLength(1);
+    expect(big.log.cancelled).toBe(true);
+  });
+
+  it('serves an object of exactly IPFS_PROXY_MAX_BYTES', async () => {
+    const bytes = new Uint8Array(PROXY_CAP);
+    installFetch(() => new Response(bytes, { headers: { 'content-length': String(PROXY_CAP) } }));
+    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, '480p/full.ts'))}`).buffer(true).parse(asBuffer);
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(PROXY_CAP);
+  });
+
+  it('cuts a body without a length once it passes IPFS_PROXY_MAX_BYTES', async () => {
+    const big = endless(new Uint8Array(64 * 1024));
+    installFetch(() => big.response());
+    await expect(request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, '480p/long.ts'))}`)).rejects.toThrow();
+    await delay(50);
+    expect(big.log.cancelled).toBe(true);
+    expect(big.log.pulled).toBeLessThanOrEqual(PROXY_CAP + 4 * 64 * 1024);
+  });
+
+  it('502 when the first chunk alone is over IPFS_PROXY_MAX_BYTES', async () => {
+    installFetch(() => new Response(new ReadableStream({
+      start(c) { c.enqueue(new Uint8Array(PROXY_CAP + 1)); c.close(); },
+    })));
+    const res = await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, '480p/one.ts'))}`);
+    expect(res.status).toBe(502);
+  });
+
+  it.each([
+    ['an open range, pulled in to the cap', 'bytes=10-', `bytes=10-${10 + PROXY_CAP - 1}`],
+    ['a range over the cap, pulled in', 'bytes=0-999999', `bytes=0-${PROXY_CAP - 1}`],
+    ['a range within the cap, as is', 'bytes=5-9', 'bytes=5-9'],
+  ])('forwards %s', async (_label, asked, sent) => {
+    const f = installFetch(() => new Response('0123', { status: 206 }));
+    await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, '480p/r.ts'))}`).set('Range', asked);
+    expect(f.mock.calls[0][1].headers).toEqual({ Range: sent });
+  });
+
+  it.each([
+    ['a suffix range', 'bytes=-500'],
+    ['several ranges', 'bytes=0-1,5-9'],
+    ['a backwards range', 'bytes=9-5'],
+    ['another unit', 'items=0-1'],
+  ])('does not forward %s', async (_label, asked) => {
+    const f = installFetch(() => text('x'));
+    await request(app).get(`/ipfs-proxy?u=${enc(at(SUPER, '480p/s.ts'))}`).set('Range', asked);
+    expect(f.mock.calls[0][1].headers).toBeUndefined();
   });
 });
 

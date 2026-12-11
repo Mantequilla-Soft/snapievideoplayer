@@ -2,7 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const bodyParser = require('body-parser');
-const { Readable } = require('stream');
+const { Readable, Transform } = require('stream');
 require('dotenv').config();
 
 const db = require('./db');
@@ -455,6 +455,53 @@ const S3_FETCH_TIMEOUT_MS = (() => {
   return Number.isFinite(n) && n >= 200 ? n : 3000;
 })();
 
+// The most a playlist body may weigh. A real one is small: about 35 bytes a segment,
+// so even a ten-hour video at 6 s segments stays near 200 KB. Reading stops (and the
+// fetch is aborted) the moment a body passes this, so at most this much is ever held.
+const HLS_MAX_PLAYLIST_BYTES = (() => {
+  const n = Number(process.env.HLS_MAX_PLAYLIST_BYTES);
+  return Number.isInteger(n) && n >= 1024 ? n : 2 * 1024 * 1024;
+})();
+
+/**
+ * The body of one playlist response, as text without any leading byte order mark or
+ * whitespace (hls.js wants `#EXTM3U` as the very first characters). Throws when the
+ * body is larger than HLS_MAX_PLAYLIST_BYTES or does not start with `#EXTM3U`, and
+ * stops reading as soon as either is known: a body that is not a playlist is dropped
+ * after its first chunk, never read to the end. Runs inside the caller's timeout.
+ */
+async function readPlaylist(r, ac) {
+  const refuse = (why, reader) => {
+    (reader ? reader.cancel() : r.body?.cancel())?.catch(() => { /* already closed */ });
+    ac.abort();
+    return new Error(why);
+  };
+  if (Number(r.headers.get('content-length')) > HLS_MAX_PLAYLIST_BYTES) throw refuse('playlist too large');
+  if (!r.body) throw new Error('not a manifest');
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder(); // drops a UTF-8 byte order mark itself
+  let text = '';
+  let bytes = 0;
+  let started = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > HLS_MAX_PLAYLIST_BYTES) throw refuse('playlist too large', reader);
+    text += decoder.decode(value, { stream: true });
+    if (!started) {
+      const head = text.trimStart();
+      if (head.length >= 7) {
+        if (!head.startsWith('#EXTM3U')) throw refuse('not a manifest', reader);
+        started = true;
+      }
+    }
+  }
+  text = (text + decoder.decode()).trimStart();
+  if (!text.startsWith('#EXTM3U')) throw new Error('not a manifest');
+  return text;
+}
+
 /**
  * GET /hls?u=<encoded upstream master .m3u8 URL>
  *
@@ -512,9 +559,7 @@ app.get(['/hls', '/hls/manifest.m3u8'], async (req, res) => {
     try {
       const r = await fetch(u, { redirect: 'follow', signal: ac.signal });
       if (!r.ok) throw new Error(`status ${r.status}`);
-      const text = await r.text();
-      if (!/#EXTM3U/.test(text)) throw new Error('not a manifest');
-      return { url: u, text };
+      return { url: u, text: await readPlaylist(r, ac) };
     } finally {
       clearTimeout(timer);
     }
@@ -662,37 +707,106 @@ app.get('/seg/:name', async (req, res) => {
  * named gateway fails we can retry the identical object elsewhere — useful right now, with two of four gateways refusing
  * to serve at all.
  *
+ * Media only: the answer's Content-Type is always one of ours (ipfsProxyType), never
+ * the gateway's, and anything that is not media (a page, a script, an image in SVG) is
+ * refused. Every answer also carries `nosniff` and a sandboxing CSP.
+ *
  * The body is piped, never buffered: a 2 MB segment must not become 2 MB of heap per
- * concurrent viewer on a box that is already RAM-tight.
+ * concurrent viewer on a box that is already RAM-tight. One answer carries at most
+ * IPFS_PROXY_MAX_BYTES.
  */
 const IPFS_PROXY_TYPES = {
   ts:   'video/mp2t',
   m4s:  'video/iso.segment',
   mp4:  'video/mp4',
+  m4v:  'video/mp4',
+  m4a:  'audio/mp4',
+  aac:  'audio/aac',
+  mp3:  'audio/mpeg',
   m3u8: 'application/vnd.apple.mpegurl',
   vtt:  'text/vtt',
   key:  'application/octet-stream',
 };
+
+// For a file whose extension says nothing: gateway types served as they are.
+const IPFS_PROXY_MEDIA_TYPES = new Set([
+  'video/mp2t', 'video/mp4', 'video/iso.segment', 'video/webm', 'video/quicktime',
+  'audio/mp4', 'audio/mpeg', 'audio/aac', 'audio/ogg', 'audio/webm', 'audio/wav',
+  'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif',
+  'application/vnd.apple.mpegurl', 'application/octet-stream',
+]);
+const IPFS_PROXY_PLAYLIST_ALIASES = new Set(['application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl']);
+
+/**
+ * The Content-Type /ipfs-proxy answers with for one object, or null to refuse it.
+ * The extension decides first: the gateways type by extension and get HLS wrong (a
+ * .ts segment comes back as `text/vnd.trolltech.linguist`, Qt Linguist). Without a
+ * known extension the gateway's type must be media (video, audio, an image other than
+ * SVG, a playlist, plain bytes) and is mapped onto our own list; other media becomes
+ * application/octet-stream. Markup and script are refused whatever the file is called.
+ */
+function ipfsProxyType(pathname, upstreamType) {
+  const type = String(upstreamType || '').split(';')[0].trim().toLowerCase();
+  if (/html|xml|svg|javascript|ecmascript/.test(type)) return null;
+  const ext = (/\.([a-z0-9]+)$/i.exec(pathname) || [])[1]?.toLowerCase();
+  if (ext && Object.hasOwn(IPFS_PROXY_TYPES, ext)) return IPFS_PROXY_TYPES[ext];
+  if (!type || IPFS_PROXY_MEDIA_TYPES.has(type)) return type || 'application/octet-stream';
+  if (IPFS_PROXY_PLAYLIST_ALIASES.has(type)) return 'application/vnd.apple.mpegurl';
+  if (/^(video|audio|image)\//.test(type)) return 'application/octet-stream';
+  return null;
+}
 
 const IPFS_PROXY_HEADER_TIMEOUT_MS = (() => {
   const n = Number(process.env.IPFS_PROXY_HEADER_TIMEOUT_MS);
   return Number.isFinite(n) && n >= 1000 ? n : 15000;
 })();
 
+// The most one /ipfs-proxy answer carries. Real segments are a few MB (1080p at 8 s is
+// about 5 MB), so this leaves plenty of room; a bigger file is read in ranges.
+const IPFS_PROXY_MAX_BYTES = (() => {
+  const n = Number(process.env.IPFS_PROXY_MAX_BYTES);
+  return Number.isInteger(n) && n >= 1024 ? n : 32 * 1024 * 1024;
+})();
+
+/**
+ * The Range header to send upstream for the player's one. A single range (`bytes=a-b`
+ * or `bytes=a-`) is passed on with its end pulled in to fit IPFS_PROXY_MAX_BYTES; a
+ * media element reads a big file range by range anyway and asks again for the rest.
+ * Anything else (several ranges, a suffix) is not passed on: the object then comes back
+ * whole, under the same cap.
+ */
+function ipfsProxyRange(range) {
+  const m = /^bytes=(\d+)-(\d*)$/.exec(String(range || '').trim());
+  if (!m) return null;
+  const start = Number(m[1]);
+  const last = start + IPFS_PROXY_MAX_BYTES - 1;
+  const end = m[2] === '' ? last : Number(m[2]);
+  if (!Number.isSafeInteger(last) || end < start) return null;
+  return `bytes=${start}-${Math.min(end, last)}`;
+}
+
 app.get('/ipfs-proxy', async (req, res) => {
+  // On every answer, errors included: never sniffed into something else, and inert
+  // (no script, no same-origin access) if opened as a page.
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Content-Security-Policy', "sandbox; default-src 'none'");
+  const fail = (status, message) => res.status(status).type('text/plain').send(message);
+
   const upstream = String(req.query.u || '');
   if (!/^https:\/\/[a-z0-9.-]+\/ipfs\//i.test(upstream)) {
-    return res.status(400).send('bad ipfs url');
+    return fail(400, 'bad ipfs url');
   }
 
-  const { cidPath, candidates: all } = gatewayCandidates(upstream);
+  const { candidates: all } = gatewayCandidates(upstream);
   // Strict (from a strict /hls): only the gateway named in u=, never another.
   const candidates = req.query.strict === '1' ? all.filter((u) => u === upstream) : all;
-  if (!candidates.length) return res.status(400).send('bad ipfs url');
+  if (!candidates.length) return fail(400, 'bad ipfs url');
+  // Every candidate carries the same path after /ipfs/ (gatewayCandidates).
+  const { pathname } = new URL(candidates[0]);
 
   // Range matters: hls.js issues byte-range requests for #EXT-X-BYTERANGE media and
   // the player seeks with them. Dropping it would turn a seek into a full re-download.
-  const range = req.headers.range;
+  const range = ipfsProxyRange(req.headers.range);
   let lastStatus = null;
 
   for (const u of candidates) {
@@ -710,35 +824,53 @@ app.get('/ipfs-proxy', async (req, res) => {
 
       if (!r.ok && r.status !== 206) { lastStatus = r.status; continue; }
 
+      const type = ipfsProxyType(pathname, r.headers.get('content-type'));
+      // Not media here: maybe a gateway's own page, so the next one may still serve it.
+      if (!type) { r.body?.cancel().catch(() => {}); lastStatus = 'not media'; continue; }
+      // The same bytes on every gateway, so too large here is too large everywhere.
+      if (Number(r.headers.get('content-length')) > IPFS_PROXY_MAX_BYTES) {
+        r.body?.cancel().catch(() => {});
+        return fail(502, 'ipfs-proxy: object too large');
+      }
+
       res.status(r.status);
-      for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+      for (const h of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
         const v = r.headers.get(h);
         if (v) res.set(h, v);
       }
-      // The gateways type by file extension and get HLS wrong — a .ts segment comes
-      // back as `text/vnd.trolltech.linguist` (Qt Linguist, because of the extension).
-      // Harmless for hls.js, which reads segments as ArrayBuffer, but wrong is wrong
-      // and native playback paths do look. Correct only extensions we are sure of.
-      const known = IPFS_PROXY_TYPES[(cidPath.match(/\.([a-z0-9]+)(?:\?|$)/i) || [])[1]?.toLowerCase()];
-      if (known) res.set('content-type', known);
+      res.set('content-type', type);
       // A CID addresses immutable bytes, so this caches hard — and anything the edge
       // or the browser keeps is bandwidth we do not pay for twice.
       res.set('Cache-Control', 'public, max-age=31536000, immutable');
 
       if (!r.body) return res.end();
       const body = Readable.fromWeb(r.body);
-      // A stalled upstream or a viewer closing the tab must never take the process
-      // down — this is a single-process service.
-      body.on('error', () => { if (!res.headersSent) res.sendStatus(502); else res.destroy(); });
+      // Counts what goes out, for a gateway that sends no length (or a wrong one).
+      let sent = 0;
+      const cap = new Transform({
+        transform(chunk, _enc, done) {
+          sent += chunk.length;
+          if (sent > IPFS_PROXY_MAX_BYTES) return done(new Error('over IPFS_PROXY_MAX_BYTES'));
+          return done(null, chunk);
+        },
+      });
+      // A stalled upstream, an object over the cap or a viewer closing the tab must
+      // never take the process down: this is a single-process service.
+      const cut = () => {
+        body.destroy();
+        if (!res.headersSent) res.sendStatus(502); else res.destroy();
+      };
+      body.on('error', cut);
+      cap.on('error', cut);
       res.on('close', () => body.destroy());
-      return body.pipe(res);
+      return body.pipe(cap).pipe(res);
     } catch (_) {
       clearTimeout(timer);
       lastStatus = lastStatus ?? 'unreachable';
     }
   }
 
-  return res.status(502).send(`ipfs-proxy: no gateway served this object (${lastStatus ?? 'n/a'})`);
+  return fail(502, `ipfs-proxy: no gateway served this object (${lastStatus ?? 'n/a'})`);
 });
 
 /**

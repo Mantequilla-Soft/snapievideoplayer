@@ -27,6 +27,7 @@ export const TEST_ENV = {
   S3_BUCKET: 'videos-test',
   S3_FETCH_TIMEOUT_MS: '300',
   IPFS_PROXY_HEADER_TIMEOUT_MS: '1000',
+  IPFS_PROXY_MAX_BYTES: '100000',
   VIEW_IP_HASH_SECRET: 'view-hash-test-secret',
 };
 
