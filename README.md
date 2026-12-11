@@ -289,8 +289,10 @@ All configuration is read from the environment (`.env` via dotenv). Never commit
 | `S3_BUCKET` | The S3 bucket archived videos play from. Unset: everything plays from IPFS and `storage_state` is ignored. | none |
 | `S3_CDN_HOST` | CDN pull zone in front of that bucket | `buttercloud.b-cdn.net` |
 | `HLS_FETCH_TIMEOUT_MS` | Per-gateway timeout in `/hls` (at least 1000) | `7500` |
+| `HLS_MAX_PLAYLIST_BYTES` | Largest playlist body `/hls` reads (at least 1024) | `2097152` (2 MiB) |
 | `S3_FETCH_TIMEOUT_MS` | Timeout for one S3 source before the next (at least 200) | `3000` |
 | `IPFS_PROXY_HEADER_TIMEOUT_MS` | Header timeout in `/ipfs-proxy` (at least 1000) | `15000` |
+| `IPFS_PROXY_MAX_BYTES` | Most bytes one `/ipfs-proxy` answer carries (at least 1024). A longer Range is shortened to fit. | `33554432` (32 MiB) |
 | `PLACEHOLDER_PROCESSING_CID` | `ipfs://` clip shown while a video uploads or encodes | required |
 | `PLACEHOLDER_FAILED_CID` | Clip shown when encoding failed | required |
 | `PLACEHOLDER_DELETED_CID` | Clip shown for a deleted video | required |
@@ -355,9 +357,9 @@ CORS is open on every route. `v` is always `owner/permlink`.
 | `POST /api/duration` | `{ owner, permlink, duration }`. Heals a missing or wrong stored duration. |
 | `POST /api/watch/start` | Opens a server-measured watch session (`owner`, `permlink`, `type`, `duration`, `position`, optional `viewerToken`, `private`). |
 | `POST /api/watch/beat` | Heartbeat for that session. Does not touch the view counter. |
-| `GET /hls?u=<master .m3u8 URL>` (also `/hls/manifest.m3u8`) | Manifest proxy: gateway race, codec fix, playlist rewrite. Fetches only from its own gateways and bucket. |
+| `GET /hls?u=<master .m3u8 URL>` (also `/hls/manifest.m3u8`) | Manifest proxy: gateway race, codec fix, playlist rewrite. Fetches only from its own gateways and bucket, and reads only a playlist (starting with `#EXTM3U`) of at most 2 MiB. |
 | `GET /seg/<file>?u=<segment URL>` | Redirects one segment to a gateway that can serve it. Not an open redirector. |
-| `GET /ipfs-proxy?u=` | Streams an object from a gateway that lacks CORS, with retry on another gateway. |
+| `GET /ipfs-proxy?u=` | Streams a media object (segment, init map, key) from a gateway that lacks CORS, with retry on another gateway. Media types only, size capped. |
 
 ### Video status
 
@@ -460,6 +462,11 @@ environment, how to verify a deploy and how to roll back are in
   gateways and the configured bucket. A URL naming any other host is served from those
   gateways by its CID path, and that host is never contacted. S3 URLs are built from the
   CID path, never taken from the request. They are not open proxies or open redirectors.
+- **The byte proxy serves media only.** `/ipfs-proxy` sets the Content-Type itself from
+  a short list of media types (never the gateway's), refuses markup and script, sends
+  `X-Content-Type-Options: nosniff` and a sandboxing `Content-Security-Policy` on every
+  answer, and caps the size of each answer. `/hls` reads at most 2 MiB of a body, and
+  only a body that is a playlist.
 - **Viewer names are never taken in the clear for rewards.** An embed URL is
   copy-pasteable, so a watch earns for a named viewer only with a partner token signed by
   a secret 3Speak issued (or from a trusted first-party source), bound to one video and
