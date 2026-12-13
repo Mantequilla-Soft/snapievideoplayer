@@ -112,6 +112,15 @@ describe('POST /api/view', () => {
     expect(await (await testDb()).collection('views').countDocuments()).toBe(0);
   });
 
+  it.each(['embed', 'legacy'])('a banned %s video plays the deleted notice, so its view is not counted', async (type) => {
+    const seed = type === 'embed' ? seedEmbed : seedLegacy;
+    const find = type === 'embed' ? findEmbed : findLegacy;
+    await seed({ permlink: 'banned-view', banned: true, views: 5 });
+    const res = await request(app).post('/api/view').send({ owner: 'badadib', permlink: 'banned-view', type });
+    expect(res.body.counted).toBe(false);
+    expect((await find('badadib', 'banned-view')).views).toBe(5);
+  });
+
   it('an expired story plays the expiry clip, so its view is not counted', async () => {
     await seedEmbed({ permlink: 'old-story', story: true, story_expires_at: new Date(Date.now() - 60e3), views: 5 });
     const res = await request(app).post('/api/view').send({ owner: 'badadib', permlink: 'old-story', type: 'embed' });
