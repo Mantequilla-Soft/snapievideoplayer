@@ -198,7 +198,7 @@ describe('GET /api/watch: banned video', () => {
     await seedLegacy({ permlink: 'banned-legacy', banned: true });
     const res = await request(app).get('/api/watch?v=badadib/banned-legacy');
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ isPlaceholder: true, videoUrl: DELETED });
+    expect(res.body).toMatchObject({ isPlaceholder: true, banned: true, videoUrl: DELETED });
     expect(JSON.stringify(res.body)).not.toContain(CID);
   });
 
@@ -212,7 +212,7 @@ describe('GET /api/watch: banned video', () => {
     await seedEmbed({ permlink: 'banned-embed', banned: true });
     const res = await request(app).get('/api/watch?v=badadib/banned-embed');
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ isPlaceholder: true, videoUrl: DELETED });
+    expect(res.body).toMatchObject({ isPlaceholder: true, banned: true, videoUrl: DELETED });
     expect(JSON.stringify(res.body)).not.toContain(CID);
   });
 });
