@@ -79,6 +79,14 @@ describe('a share view', () => {
     expect(await views()).toHaveLength(1);
   });
 
+  it('a length reported only by the client does not lower the bar', async () => {
+    await resetDb();
+    await seedVideo({ duration: undefined });
+    const s = (await d.start({ source: '3speak', share: 'alice', duration: 20 }, SITE)).body;
+    await d.play(s, 0, 20, { step: 5 });
+    expect(await views()).toEqual([]);
+  });
+
   it('the same connection on the same video and day has the same key; another day or video does not', async () => {
     await watch(30);
     await watch(30);

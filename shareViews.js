@@ -149,7 +149,9 @@ async function ensureIndexes(database) {
 async function recordShareView(database, s, { visibleContentSeconds, sessionCollection }) {
   try {
     if (!s.share || s.shareCounted) return false;
-    const durSec = s.heatmapDuration || Math.round((s.durationMs || 0) / 1000);
+    // A length only the viewer's own client reported cannot lower the bar: such a
+    // session needs the full SHARE_MIN_SECONDS.
+    const durSec = s.durationTrusted === false ? 0 : (s.heatmapDuration || Math.round((s.durationMs || 0) / 1000));
     if (!(visibleContentSeconds >= threshold(durSec))) return false;
     await ensureIndexes(database);
     const res = await database.collection(COLLECTION).updateOne(
