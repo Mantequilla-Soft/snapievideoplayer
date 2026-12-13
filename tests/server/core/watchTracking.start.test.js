@@ -263,18 +263,24 @@ describe('watchStart: privacy', () => {
 
   beforeEach(() => seedVideo());
 
-  it('resolves the country from X-Real-IP, then X-Forwarded-For, then the socket', async () => {
+  it('resolves the country from X-Real-IP, then the proxy\'s X-Forwarded-For entry, then the socket', async () => {
     expect(await countryFor({ 'x-real-ip': ' 198.51.100.9 ' })).toBe('DE');
-    expect(await countryFor({ 'x-forwarded-for': '203.0.113.7, 10.0.0.1' })).toBe('US');
+    // The proxy appends the address it saw: the last entry. Earlier ones are the client's.
+    expect(await countryFor({ 'x-forwarded-for': '198.51.100.9, 203.0.113.7' })).toBe('US');
     expect(await countryFor({}, {}, { socket: { remoteAddress: '2001:db8::1' } })).toBe('FR');
-    expect(await countryFor({}, {}, { ip: '198.51.100.9' })).toBe('DE');
+  });
+
+  it('ignores forwarding headers on a connection that did not come through the proxy', async () => {
+    const direct = { socket: { remoteAddress: '203.0.113.7' } };
+    expect(await countryFor({ 'x-real-ip': '198.51.100.9' }, {}, direct)).toBe('US');
+    expect(await countryFor({ 'x-forwarded-for': '198.51.100.9' }, {}, direct)).toBe('US');
   });
 
   it('records no country for an IP that cannot be placed or breaks the lookup', async () => {
     expect(await countryFor({ 'x-real-ip': '10.1.2.3' })).toBeNull();
     expect(await countryFor({ 'x-real-ip': THROWING_IP })).toBeNull();
     geoCalls.length = 0;
-    expect(await countryFor({})).toBeNull(); // no address at all: 'unknown'
+    expect(await countryFor({}, {}, { socket: {} })).toBeNull(); // no address at all: 'unknown'
     expect(geoCalls).toEqual([]);
   });
 

@@ -279,6 +279,8 @@ All configuration is read from the environment (`.env` via dotenv). Never commit
 | `MONGODB_COLLECTION_AUDIO` | Audio posts, for the audio hand-off | `embed-audio` |
 | `HIVE_API` | Hive RPC node for post lookups (timelines, stream posts, playlists) | `https://api.hive.blog` |
 | `AUDIO_EMBED_BASE` | The Snapie Audio player that audio and audio playlists hand off to | `https://audio.3speak.tv` |
+| `TRUSTED_PROXY_IPS` | Proxy addresses besides loopback whose `X-Real-IP` / `X-Forwarded-For` are believed. From anything else the connection's own address is used. | loopback only |
+| `TRUST_CF_CONNECTING_IP` | `true`: read `CF-Connecting-IP` from a trusted proxy. Only for an origin that accepts connections from Cloudflare alone. | `false` |
 
 **Sources and placeholders**
 
@@ -353,7 +355,7 @@ CORS is open on every route. `v` is always `owner/permlink`.
 | `GET /api/timeline?post=author/permlink` | The creator timeline (chapters and link cards) of a Hive post. |
 | `GET /api/stream?v=` | Resolves a `v` with no video to a live room: `{ found, live, roomName, api, lk, host, title, thumbnail }`, or `{ found: false, endedStream: true }`. |
 | `GET /api/heatmap?v=` | Aggregate watch coverage buckets for the heatmap. |
-| `POST /api/view` | `{ owner, permlink, type: 'legacy' \| 'embed' }`. Counts a view for a playable video (never for a placeholder). |
+| `POST /api/view` | `{ owner, permlink, type: 'legacy' \| 'embed' }`, plain strings. Counts a view for a playable video (never for a placeholder). |
 | `POST /api/duration` | `{ owner, permlink, duration }`. Fills in a stored duration that is missing; a stored one is never changed. |
 | `POST /api/watch/start` | Opens a server-measured watch session (`owner`, `permlink`, `type`, `duration`, `position`, optional `viewerToken`, `private`). |
 | `POST /api/watch/beat` | Heartbeat for that session. Does not touch the view counter. |

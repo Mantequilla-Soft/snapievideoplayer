@@ -205,7 +205,7 @@ describe('ad viewer reward: connection hashes', () => {
   it('a later beat without a hash never wipes the one recorded', async () => {
     vi.stubEnv('IP_HASH_SECRET', 'hash-secret');
     const { s } = await watch(30, undefined, at('203.0.113.7'));
-    await d.beat(s, { position: 35, headers: {} }); // no address: 'unknown'
+    await d.beat(s, { position: 35, headers: {}, socket: {} }); // no address: 'unknown'
     expect((await rewardRows())[0]).toMatchObject({ contentSeconds: 35, viewer_ip_hash: hmac('hash-secret', 'ip:203.0.113.7') });
   });
 

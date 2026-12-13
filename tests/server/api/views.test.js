@@ -84,6 +84,39 @@ describe('POST /api/view', () => {
     expect(rows[0]).not.toHaveProperty('userIP');
   });
 
+  it('embed: hashes the address the proxy saw, not one the client put in X-Forwarded-For', async () => {
+    await seedEmbed({ permlink: 'ev2', views: 0 });
+    await request(app).post('/api/view')
+      .set('X-Forwarded-For', '198.51.100.1, 203.0.113.9')
+      .send({ owner: 'badadib', permlink: 'ev2', type: 'embed' });
+    await request(app).post('/api/view')
+      .set('X-Real-IP', '203.0.113.10')
+      .set('X-Forwarded-For', '198.51.100.1')
+      .send({ owner: 'badadib', permlink: 'ev2', type: 'embed' });
+    const hashes = (await (await testDb()).collection('views').find().toArray()).map((r) => r.ipHash);
+    expect(hashes).toEqual([expectedIpHash('203.0.113.9', 'ev2'), expectedIpHash('203.0.113.10', 'ev2')]);
+  });
+
+  it.each([
+    ['owner', { owner: { $gt: '' }, permlink: 'lv', type: 'legacy' }],
+    ['permlink', { owner: 'badadib', permlink: { $ne: null }, type: 'legacy' }],
+    ['type', { owner: 'badadib', permlink: 'lv', type: ['legacy'] }],
+    ['owner as a number', { owner: 42, permlink: 'lv', type: 'legacy' }],
+    ['owner with odd characters', { owner: 'bad adib', permlink: 'lv', type: 'legacy' }],
+  ])('400 and nothing counted for a non-string or odd %s', async (_label, body) => {
+    await seedLegacy({ permlink: 'lv', views: 7 });
+    const res = await request(app).post('/api/view').send(body);
+    expect(res.status).toBe(400);
+    expect((await findLegacy('badadib', 'lv')).views).toBe(7);
+  });
+
+  it('an extended form body cannot smuggle an operator either', async () => {
+    await seedLegacy({ permlink: 'lv', views: 7 });
+    const res = await request(app).post('/api/view').type('form').send('owner[$gt]=&permlink=lv&type=legacy');
+    expect(res.status).toBe(400);
+    expect((await findLegacy('badadib', 'lv')).views).toBe(7);
+  });
+
   it('embed: counts a view requested by the Hive permlink', async () => {
     await seedEmbed({ permlink: 'asset-1', hive_permlink: 'post-1', views: 3 });
     const res = await request(app).post('/api/view').send({ owner: 'badadib', permlink: 'post-1', type: 'embed' });

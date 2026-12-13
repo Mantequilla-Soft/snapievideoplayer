@@ -48,6 +48,7 @@ const geoip = require('geoip-lite');
 const db = require('./db');
 const { isPlaceholderStatus } = require('./videoStatus');
 const { resolveShare, recordShareView } = require('./shareViews');
+const { clientIp } = require('./clientIp');
 
 const LOG_COLLECTION = process.env.WATCH_LOG_COLLECTION || 'view-durations';
 const SESSION_COLLECTION = process.env.WATCH_SESSION_COLLECTION || 'view-sessions';
@@ -322,20 +323,12 @@ async function ensureIndexes() {
   }
 }
 
-// Real client IP — the player sits behind nginx which sets X-Real-IP /
-// X-Forwarded-For. Fall back to the socket address for direct hits.
+// Real client IP: clientIp.js reads the proxy's headers only from the proxy itself.
 //
 // The IP is read, used, and dropped inside a single request: it is resolved to a
 // country by countryOf() below and NEVER persisted — not to `view-durations`, not
 // to the ephemeral `view-sessions`, not to the HMAC token. Nothing downstream can
 // recover it.
-function clientIp(req) {
-  const xri = req.headers['x-real-ip'];
-  if (xri) return String(xri).trim();
-  const xff = req.headers['x-forwarded-for'];
-  if (xff) return String(xff).split(',')[0].trim();
-  return req.socket?.remoteAddress || req.ip || 'unknown';
-}
 
 // Keyed hashes of a REWARD viewer's address, never the address itself: same
 // `viewer_ip_hash` = same connection, same `viewer_net_hash` = same /24 (/48 for
