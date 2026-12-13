@@ -49,6 +49,7 @@ const db = require('./db');
 const { isPlaceholderStatus } = require('./videoStatus');
 const { resolveShare, recordShareView } = require('./shareViews');
 const { clientIp } = require('./clientIp');
+const { verifySessionVouch } = require('./sessionVouch');
 
 const LOG_COLLECTION = process.env.WATCH_LOG_COLLECTION || 'view-durations';
 const SESSION_COLLECTION = process.env.WATCH_SESSION_COLLECTION || 'view-sessions';
@@ -218,6 +219,37 @@ const incubationName = (v) => {
   const h = String(v || '').trim().toLowerCase();
   return HANDLE_RE.test(h) ? h : null;
 };
+
+/* 🚨 A HANDLE IS ONLY CREDITED WITH PROOF. The handle arrives from the client, so
+ * on its own anyone could build anyone's onboarding hour. The proof is the session
+ * vouch 3speak.tv's API already hands a signed-in warm-up user (sessionVouch.js):
+ * `3speak-podcasts|progress-vouch|~<handle>|session|<ms>`, signed by @threespeak,
+ * the same day-long vouch that moves their listening progress on the checker. The
+ * site sends it as `incubationVouch: { signature, timestamp }`.
+ *
+ * INCUBATION_VOUCH_MODE: 'log' (default) credits a handle without a good vouch as
+ * before and logs one `[incubation-vouch] ... (logged)` line; 'enforce' credits
+ * only a proven handle. Read per request. */
+const incubationVouchMode = () => (String(process.env.INCUBATION_VOUCH_MODE || '').trim().toLowerCase() === 'enforce' ? 'enforce' : 'log');
+
+/** The incubation handle of this request, when it is proven (or the mode is 'log'). */
+async function provenIncubationViewer(body, where) {
+  const handle = incubationName(body?.incubationViewer);
+  if (!handle) return null;
+  const v = body?.incubationVouch;
+  const sent = !!v && typeof v === 'object';
+  if (sent && await verifySessionVouch({ user: `~${handle}`, kind: 'progress', signature: v.signature, timestamp: v.timestamp })) {
+    return handle;
+  }
+  // The handle itself is not logged: the video is enough to follow a rollout.
+  const reason = sent ? 'invalid' : 'missing';
+  if (incubationVouchMode() === 'enforce') {
+    console.log(`[incubation-vouch] ${reason} for ${where} (refused)`);
+    return null;
+  }
+  console.log(`[incubation-vouch] ${reason} for ${where} (logged)`);
+  return handle;
+}
 const HEATMAP_COLLECTION = process.env.WATCH_HEATMAP_COLLECTION || 'view-heatmaps';
 const BEAT_SECONDS = Math.max(1, parseInt(process.env.WATCH_BEAT_SECONDS, 10) || 5);
 // Number of timeline slices in the heatmap (YouTube uses 100). Fixed per video
@@ -605,7 +637,7 @@ async function watchStart(req, res) {
     // An incubating viewer, who has no Hive name to be the `viewer` above. Held
     // on the session for the same reason: the credit is decided from beats we
     // time ourselves, so the identity has to be fixed when the session opens.
-    const incViewer = incubationName(req.body?.incubationViewer);
+    const incViewer = await provenIncubationViewer(req.body, `${owner}/${keyPermlink}`);
     // A share link (share bounties, see shareViews.js). Its own token, separate from
     // viewerToken: proving who is watching for a share must not start storing a
     // name on the session for somebody who never opted into rewards. Only the

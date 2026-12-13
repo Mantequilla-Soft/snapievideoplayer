@@ -328,6 +328,8 @@ All configuration is read from the environment (`.env` via dotenv). Never commit
 | `AD_STREAM_VIEWER_MIN_SECONDS` / `AD_STREAM_VIEWER_MAX_SECONDS` | Live streams: seconds on screen to qualify, and credited seconds per stream | `300` / `AD_VIEWER_MAX_SECONDS` |
 | `AD_VIEWER_PREFS_COLLECTION` / `AD_VIEWER_WATCH_COLLECTION` | Viewer opt-ins and the reward ledger | `ad_viewer_prefs` / `ad_viewer_watch` |
 | `INCUBATION_WATCH_COLLECTION` / `INCUBATION_MAX_SECONDS` | Watch time of new users who have no Hive account yet | `incubation_watch` / `AD_VIEWER_MAX_SECONDS` |
+| `INCUBATION_VOUCH_MODE` | `log`: a new user's handle without a valid session vouch is still credited and logged; `enforce`: it is not | `log` |
+| `VOUCH_SIGNERS` / `VOUCH_PUBLIC_KEYS` | Accounts whose posting keys sign session vouches (keys read from `HIVE_API`), or fixed `STM...` keys instead | `threespeak` / none |
 | `SHARE_TICKET_MODE` | `log`: a share view without a good ticket still counts and is logged; `enforce`: it does not (see `shareViews.js` for the other `SHARE_*` settings) | `log` |
 | `SHARE_VIEWS_PER_IP_DAY` / `SHARE_VIEWS_PER_SHARER_NET_DAY` / `SHARE_TICKETS_PER_IP_HOUR` | Share view limits, counted in memory (0 = off) | `20` / `10` / `60` |
 
@@ -359,7 +361,7 @@ CORS is open on every route. `v` is always `owner/permlink`.
 | `GET /api/heatmap?v=` | Aggregate watch coverage buckets for the heatmap. |
 | `POST /api/view` | `{ owner, permlink, type: 'legacy' \| 'embed' }`, plain strings. Counts a view for a playable video (never for a placeholder). |
 | `POST /api/duration` | `{ owner, permlink, duration }`. Fills in a stored duration that is missing; a stored one is never changed. |
-| `POST /api/watch/start` | Opens a server-measured watch session (`owner`, `permlink`, `type`, `duration`, `position`, optional `viewerToken`, `private`, and for a share link `share`, `shareViewerToken`, `shareTicket`). `duration` is only used when the video's record has none. |
+| `POST /api/watch/start` | Opens a server-measured watch session (`owner`, `permlink`, `type`, `duration`, `position`, optional `viewerToken`, `private`, for a share link `share`, `shareViewerToken`, `shareTicket`, and for a new user `incubationViewer` with `incubationVouch: { signature, timestamp }`). `duration` is only used when the video's record has none. |
 | `GET /api/share/ticket?v=&s=<sharer>` | A short-lived ticket for a share link, bound to the video, the sharer and the asking address; the 3speak.tv watch page hands it to `/api/watch/start` as `shareTicket`. Never cached. |
 | `POST /api/watch/beat` | Heartbeat for that session. Does not touch the view counter. |
 | `GET /hls?u=<master .m3u8 URL>` (also `/hls/manifest.m3u8`) | Manifest proxy: gateway race, codec fix, playlist rewrite. Fetches only from its own gateways and bucket, and reads only a playlist (starting with `#EXTM3U`) of at most 2 MiB. |
