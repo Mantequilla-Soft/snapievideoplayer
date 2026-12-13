@@ -7,16 +7,20 @@ require('dotenv').config();
 
 const db = require('./db');
 const watchTracking = require('./watchTracking');
+const shareViews = require('./shareViews');
 const retention = require('./retention');
 const { audioEmbedFields } = require('./audioEmbed');
 const { videoPlaylist } = require('./videoPlaylist');
+const { clientIp, isTrustedProxy } = require('./clientIp');
 
 const app = express();
 const PORT = process.env.PORT || 3005;
 
-// Trust the nginx reverse proxy so req.ip reflects the real client IP
-// (from X-Forwarded-For) instead of the loopback address.
-app.set('trust proxy', true);
+// Trust forwarding headers only from the local nginx (loopback) or a proxy listed
+// in TRUSTED_PROXY_IPS, so req.ip is the address that proxy saw rather than one a
+// client put in X-Forwarded-For. Code that needs the viewer's address uses
+// clientIp() (clientIp.js), which follows the same rule.
+app.set('trust proxy', (addr) => isTrustedProxy(addr));
 
 // Middleware
 app.use(cors());
@@ -1434,15 +1438,24 @@ app.get('/api/timeline', async (req, res) => {
 /**
  * POST /api/view
  * Increment view count only for published/ready videos (not placeholders)
- * Body: { owner, permlink, type: 'legacy' | 'embed' }
+ * Body: { owner, permlink, type: 'legacy' | 'embed' }, all plain strings
  */
+const VIEW_ID_RE = /^[a-z0-9._-]{1,255}$/i;
 app.post('/api/view', async (req, res) => {
   try {
     // body-parser 2 leaves req.body undefined when the request has no body.
-    const { owner, permlink, type } = req.body || {};
-    
-    if (!owner || !permlink || !type) {
+    const body = req.body || {};
+    const missing = (v) => v === undefined || v === null || v === '';
+    if (missing(body.owner) || missing(body.permlink) || missing(body.type)) {
       return res.status(400).json({ error: 'Missing required fields' });
+    }
+    // Plain strings only. These go straight into Mongo filters, and a JSON (or
+    // extended form) body can carry an object such as { "$gt": "" } in their place.
+    const owner = typeof body.owner === 'string' ? body.owner.trim() : '';
+    const permlink = typeof body.permlink === 'string' ? body.permlink.trim() : '';
+    const type = typeof body.type === 'string' ? body.type : '';
+    if (!VIEW_ID_RE.test(owner) || !VIEW_ID_RE.test(permlink)) {
+      return res.status(400).json({ error: 'Invalid owner/permlink' });
     }
     
     let video = null;
@@ -1480,8 +1493,8 @@ app.post('/api/view', async (req, res) => {
         success = await db.incrementEmbedViews(owner, permlink);
         // Also log a per-event row (with viewer IP) so embed views can be
         // de-duplicated by IP later, matching the legacy `views` collection.
-        const userIP = req.ip;
-        const userAgent = req.headers['user-agent'] || '';
+        const userIP = clientIp(req);
+        const userAgent = String(req.headers['user-agent'] || '').slice(0, 400);
         try {
           await db.logEmbedView(owner, permlink, userIP, userAgent);
         } catch (logErr) {
@@ -1503,8 +1516,11 @@ app.post('/api/view', async (req, res) => {
 
 /**
  * POST /api/duration
- * Self-healing: update video duration when the player detects it's missing or wrong
- * Body: { owner, permlink, duration }
+ * Self-healing: fill in the duration of an embed video that has NONE yet, from the
+ * player's reading. A stored duration is never changed here (see
+ * db.updateEmbedDuration): the request is unauthenticated, and the stored length is
+ * what feeds, cards and the watch tracker rely on.
+ * Body: { owner, permlink, duration } → { success } (true when one was filled in)
  */
 app.post('/api/duration', async (req, res) => {
   try {
@@ -1514,7 +1530,7 @@ app.post('/api/duration', async (req, res) => {
       v.trim().length > 0 &&
       /^[a-z0-9._-]+$/i.test(v);
 
-    if (!isValidId(owner) || !isValidId(permlink) || !Number.isFinite(duration) || duration <= 0) {
+    if (!isValidId(owner) || !isValidId(permlink) || !Number.isFinite(duration) || duration <= 0 || duration >= 86400) {
       return res.status(400).json({ error: 'Missing or invalid fields' });
     }
 
@@ -1534,6 +1550,9 @@ app.post('/api/duration', async (req, res) => {
  */
 app.post('/api/watch/start', watchTracking.watchStart);
 app.post('/api/watch/beat', watchTracking.watchBeat);
+// GET /api/share/ticket?v=owner/permlink&s=sharer: a short-lived ticket the
+// 3speak.tv watch page hands to /api/watch/start for a share link (shareViews.js).
+app.get('/api/share/ticket', shareViews.shareTicket);
 // GET /api/heatmap?v=owner/permlink — aggregate timeline-coverage buckets for a
 // "most replayed" heatmap above the scrubber.
 app.get('/api/heatmap', watchTracking.getHeatmap);

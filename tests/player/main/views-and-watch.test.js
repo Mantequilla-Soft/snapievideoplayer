@@ -234,38 +234,24 @@ describe('ad resolve on play', () => {
 
 describe('duration self-heal (embeds)', () => {
   const heals = (fetch) => calls(fetch, '/api/duration').map((c) => bodyOf(c));
+  const settle = async () => { await vi.advanceTimersByTimeAsync(1500); await flush(); };
 
-  it('fills in a missing stored duration from the first reading', async () => {
+  it('fills in a missing stored duration once the reading settles', async () => {
     const { player, fetch } = await boot({ video: videoFixture({ duration: 0 }) });
     player.s.duration = 100;
     player.trigger('play');
     await flush();
+    expect(heals(fetch)).toEqual([]);
+    await settle();
     expect(heals(fetch)).toEqual([{ owner: 'badadib', permlink: 'xyz', duration: 100 }]);
     expect(player.hasHealedDuration).toBe(true);
     player.trigger('play');
-    await flush();
+    await settle();
     expect(heals(fetch)).toHaveLength(1);
   });
 
-  it('grows a stored duration that is too short', async () => {
-    const { player, fetch } = await boot();
-    player.s.duration = 150;
-    player.trigger('play');
-    await flush();
-    expect(heals(fetch)).toEqual([expect.objectContaining({ duration: 150 })]);
-  });
-
-  it('leaves a stored duration within a second alone', async () => {
-    const { player, fetch } = await boot();
-    player.s.duration = 120.6;
-    player.trigger('play');
-    await flush();
-    expect(heals(fetch)).toEqual([]);
-    expect(player.hasHealedDuration).toBe(true);
-  });
-
-  it('a transient short reading that settles back is not written', async () => {
-    const { player, fetch } = await boot();
+  it('writes the settled reading, not a transient early one', async () => {
+    const { player, fetch } = await boot({ video: videoFixture({ duration: 0 }) });
     player.s.duration = 6;
     player.trigger('play');
     await flush();
@@ -273,44 +259,35 @@ describe('duration self-heal (embeds)', () => {
     player.trigger('durationchange');
     player.trigger('durationchange');
     await flush();
+    expect(heals(fetch)).toEqual([expect.objectContaining({ duration: 120 })]);
+  });
+
+  it.each([150, 60, 120.6])('never asks to change a stored duration (reading %s)', async (reading) => {
+    const { player, fetch } = await boot();
+    player.s.duration = reading;
+    player.trigger('play');
+    await settle();
     expect(heals(fetch)).toEqual([]);
     expect(player.hasHealedDuration).toBe(true);
   });
 
-  it('a short reading that stays short is written after it settles', async () => {
-    const { player, fetch } = await boot();
-    player.s.duration = 60;
-    player.trigger('play');
-    await flush();
-    expect(heals(fetch)).toEqual([]);
-    await vi.advanceTimersByTimeAsync(1500);
-    await flush();
-    expect(heals(fetch)).toEqual([expect.objectContaining({ duration: 60 })]);
-  });
-
-  it('a shrinking reading confirmed by a durationchange is written', async () => {
-    const { player, fetch } = await boot();
-    player.s.duration = 60;
-    player.trigger('play');
-    await flush();
-    player.trigger('durationchange');
-    await flush();
-    expect(heals(fetch)).toEqual([expect.objectContaining({ duration: 60 })]);
-  });
-
   it('no reading yet means no heal and a retry on the next play', async () => {
-    const { player, fetch } = await boot();
+    const { player, fetch } = await boot({ video: videoFixture({ duration: 0 }) });
     player.trigger('play');
-    await flush();
+    await settle();
     expect(heals(fetch)).toEqual([]);
     expect(player.hasHealedDuration).toBe(false);
+    player.s.duration = 90;
+    player.trigger('play');
+    await settle();
+    expect(heals(fetch)).toEqual([expect.objectContaining({ duration: 90 })]);
   });
 
   it('never on a legacy video', async () => {
     const { player, fetch } = await boot({ url: '/watch?v=badadib/xyz', video: videoFixture({ type: 'legacy', duration: 0 }) });
     player.s.duration = 100;
     player.trigger('play');
-    await flush();
+    await settle();
     expect(heals(fetch)).toEqual([]);
   });
 
@@ -319,17 +296,17 @@ describe('duration self-heal (embeds)', () => {
     const a = await boot({ video: videoFixture({ duration: 0 }), routes: { '/api/duration': new Error('offline') } });
     a.player.s.duration = 100;
     a.player.trigger('play');
-    await flush();
+    await settle();
     expect(err).toHaveBeenCalledWith('Error healing duration:', expect.any(Error));
     err.mockClear();
     const b = await boot({ video: videoFixture({ duration: 0 }), routes: { '/api/duration': { body: { success: false } } } });
     b.player.s.duration = 100;
     b.player.trigger('play');
-    await flush();
+    await settle();
     const c = await boot({ video: videoFixture({ duration: 0 }), routes: { '/api/duration': { status: 500, body: {} } } });
     c.player.s.duration = 100;
     c.player.trigger('play');
-    await flush();
+    await settle();
     expect(err).not.toHaveBeenCalled();
   });
 });

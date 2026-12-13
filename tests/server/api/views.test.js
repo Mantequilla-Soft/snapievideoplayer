@@ -84,6 +84,39 @@ describe('POST /api/view', () => {
     expect(rows[0]).not.toHaveProperty('userIP');
   });
 
+  it('embed: hashes the address the proxy saw, not one the client put in X-Forwarded-For', async () => {
+    await seedEmbed({ permlink: 'ev2', views: 0 });
+    await request(app).post('/api/view')
+      .set('X-Forwarded-For', '198.51.100.1, 203.0.113.9')
+      .send({ owner: 'badadib', permlink: 'ev2', type: 'embed' });
+    await request(app).post('/api/view')
+      .set('X-Real-IP', '203.0.113.10')
+      .set('X-Forwarded-For', '198.51.100.1')
+      .send({ owner: 'badadib', permlink: 'ev2', type: 'embed' });
+    const hashes = (await (await testDb()).collection('views').find().toArray()).map((r) => r.ipHash);
+    expect(hashes).toEqual([expectedIpHash('203.0.113.9', 'ev2'), expectedIpHash('203.0.113.10', 'ev2')]);
+  });
+
+  it.each([
+    ['owner', { owner: { $gt: '' }, permlink: 'lv', type: 'legacy' }],
+    ['permlink', { owner: 'badadib', permlink: { $ne: null }, type: 'legacy' }],
+    ['type', { owner: 'badadib', permlink: 'lv', type: ['legacy'] }],
+    ['owner as a number', { owner: 42, permlink: 'lv', type: 'legacy' }],
+    ['owner with odd characters', { owner: 'bad adib', permlink: 'lv', type: 'legacy' }],
+  ])('400 and nothing counted for a non-string or odd %s', async (_label, body) => {
+    await seedLegacy({ permlink: 'lv', views: 7 });
+    const res = await request(app).post('/api/view').send(body);
+    expect(res.status).toBe(400);
+    expect((await findLegacy('badadib', 'lv')).views).toBe(7);
+  });
+
+  it('an extended form body cannot smuggle an operator either', async () => {
+    await seedLegacy({ permlink: 'lv', views: 7 });
+    const res = await request(app).post('/api/view').type('form').send('owner[$gt]=&permlink=lv&type=legacy');
+    expect(res.status).toBe(400);
+    expect((await findLegacy('badadib', 'lv')).views).toBe(7);
+  });
+
   it('embed: counts a view requested by the Hive permlink', async () => {
     await seedEmbed({ permlink: 'asset-1', hive_permlink: 'post-1', views: 3 });
     const res = await request(app).post('/api/view').send({ owner: 'badadib', permlink: 'post-1', type: 'embed' });
@@ -163,17 +196,26 @@ describe('POST /api/duration', () => {
   });
 
   it('finds the asset by its Hive permlink', async () => {
-    await seedEmbed({ permlink: 'asset-d', hive_permlink: 'post-d', duration: 10 });
+    await seedEmbed({ permlink: 'asset-d', hive_permlink: 'post-d', duration: 0 });
     const res = await request(app).post('/api/duration').send({ owner: 'badadib', permlink: 'post-d', duration: 45 });
     expect(res.body).toEqual({ success: true });
     expect((await findEmbed('badadib', 'asset-d')).duration).toBe(45);
   });
 
-  it('refuses to shrink a plausible stored duration', async () => {
+  it.each([6, 6000, 601])('never changes a stored duration (%s proposed)', async (duration) => {
     await seedEmbed({ permlink: 'keep', duration: 600 });
-    const res = await request(app).post('/api/duration').send({ owner: 'badadib', permlink: 'keep', duration: 6 });
+    const res = await request(app).post('/api/duration').send({ owner: 'badadib', permlink: 'keep', duration });
     expect(res.body).toEqual({ success: false });
     expect((await findEmbed('badadib', 'keep')).duration).toBe(600);
+  });
+
+  it('a filled-in length is not taken as known by the watch tracker', async () => {
+    await seedEmbed({ permlink: 'filled', duration: 0 });
+    await request(app).post('/api/duration').send({ owner: 'badadib', permlink: 'filled', duration: 80000 });
+    const start = await request(app).post('/api/watch/start').send({ owner: 'badadib', permlink: 'filled', type: 'embed', duration: 60 });
+    const session = await (await testDb()).collection('view-sessions').findOne({ sid: start.body.sid });
+    expect([session.heatmapDuration, session.durationTrusted]).toEqual([60, false]);
+    expect(await (await testDb()).collection('view-heatmaps').countDocuments()).toBe(0);
   });
 
   it('success false for an unknown video', async () => {
@@ -189,6 +231,8 @@ describe('POST /api/duration', () => {
     ['duration as a string', { owner: 'badadib', permlink: 'p', duration: '5' }],
     ['duration zero', { owner: 'badadib', permlink: 'p', duration: 0 }],
     ['duration negative', { owner: 'badadib', permlink: 'p', duration: -3 }],
+    ['duration of a day or more', { owner: 'badadib', permlink: 'p', duration: 86400 }],
+    ['owner as an object', { owner: { $gt: '' }, permlink: 'p', duration: 5 }],
   ])('400 for %s', async (_label, body) => {
     const res = await request(app).post('/api/duration').send(body);
     expect(res.status).toBe(400);
@@ -288,6 +332,25 @@ describe('POST /api/watch/beat', () => {
     const res = await request(app).post('/api/watch/beat').send({ sid, token: '0'.repeat(64), position: 3 });
     expect(res.status).toBe(403);
     expect(res.body).toEqual({ error: 'bad_token' });
+  });
+});
+
+describe('GET /api/share/ticket', () => {
+  it('issues an uncached ticket that a 3speak.tv watch session presents', async () => {
+    await seedEmbed({ permlink: 'sh1', hive_permlink: 'sh1-post', duration: 100 });
+    const res = await request(app).get('/api/share/ticket?v=badadib/sh1-post&s=alice');
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(typeof res.body.ticket).toBe('string');
+    const start = await request(app).post('/api/watch/start').set('Origin', 'https://3speak.tv')
+      .send({ owner: 'badadib', permlink: 'sh1', type: 'embed', source: '3speak', share: 'alice', shareTicket: res.body.ticket });
+    const session = await (await testDb()).collection('view-sessions').findOne({ sid: start.body.sid });
+    expect(session).toMatchObject({ share: 'alice', shareTicketed: true });
+  });
+
+  it('400 for a malformed request, 404 for an unknown video', async () => {
+    expect((await request(app).get('/api/share/ticket?v=badadib/x')).status).toBe(400);
+    expect((await request(app).get('/api/share/ticket?v=badadib/x&s=alice')).status).toBe(404);
   });
 });
 

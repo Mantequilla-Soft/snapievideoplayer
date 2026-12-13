@@ -180,46 +180,36 @@ async function incrementEmbedViews(owner, permlink) {
 }
 
 /**
- * Update duration for an embed video (self-healing)
- * Only updates if the current duration is null, 0, or differs from the real duration
+ * Fill in the duration of an embed video that has none (self-healing).
+ *
+ * ONLY A MISSING ONE. The request comes from a player, so the number in it is
+ * whatever the client sent, while embed-video.duration is the length everything
+ * else relies on: the duration badge, feeds and cards, and the watch tracker's
+ * heatmap axis and % watched (watchTracking.js). A stored length is therefore
+ * never changed here, up or down; the upload service sets it at encode time, and
+ * a wrong one is corrected there. (Before this rule, a too-early HLS reading of a
+ * few seconds had shrunk 109 videos.)
+ *
+ * A length filled in here is marked `durationSource: 'player'`, so the watch
+ * tracker still treats it as reported rather than known.
+ *
+ * Returns true when it filled one in.
  */
 async function updateEmbedDuration(owner, permlink, duration) {
   const database = getDb();
   const collection = database.collection(process.env.MONGODB_COLLECTION_NEW);
 
-  // NEVER let a self-heal SHRINK an already-plausible stored duration.
-  //
-  // Under HLS/MSE a client can read player.duration() before the manifest is
-  // reconciled and report only the buffered-so-far segment span (a few
-  // seconds) instead of the real total. This endpoint writes straight to the
-  // authoritative embed-video.duration, so one such call permanently corrupts
-  // the video's real length — for the duration badge, feeds and cards, not
-  // just analytics. 109 videos were found corrupted this way before this
-  // guard existed. Growing a missing/zero/too-small duration is still fine
-  // (that's the legitimate self-heal case); shrinking a good one is not.
-  const existing = await collection.findOne(
-    { $or: [{ owner, permlink }, { owner, hive_permlink: permlink }] },
-    { projection: { duration: 1 } },
+  const existing = await collection.findOne({ owner, permlink }, { projection: { duration: 1 } })
+    || await collection.findOne({ owner, hive_permlink: permlink }, { projection: { duration: 1 } });
+  if (!existing) return false;
+  const current = Number(existing.duration);
+  if (typeof existing.duration === 'number' && Number.isFinite(current) && current > 0) return false;
+
+  // Conditional on the field still being empty, so two players racing write once.
+  const result = await collection.updateOne(
+    { _id: existing._id, duration: { $not: { $gt: 0 } } },
+    { $set: { duration, durationSource: 'player', durationFilledAt: new Date() } },
   );
-  const current = Number(existing?.duration);
-  if (Number.isFinite(current) && current > 0 && duration < current * 0.5) {
-    console.warn(`[duration] refusing to shrink ${owner}/${permlink}: stored=${current}s proposed=${duration}s`);
-    return false;
-  }
-
-  const update = { $set: { duration } };
-  let result = await collection.updateOne(
-    { owner, permlink },
-    update
-  );
-
-  if (result.matchedCount === 0) {
-    result = await collection.updateOne(
-      { owner, hive_permlink: permlink },
-      update
-    );
-  }
-
   return result.modifiedCount > 0;
 }
 

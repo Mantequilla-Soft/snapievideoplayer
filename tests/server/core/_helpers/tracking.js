@@ -82,9 +82,9 @@ export function driver(wt) {
     });
   }
   /** One beat `after` ms after the previous one. */
-  async function beat(session, { after = 5000, headers = HEADERS, ...body } = {}) {
+  async function beat(session, { after = 5000, headers = HEADERS, socket, ...body } = {}) {
     tick(after);
-    return call(wt.watchBeat, { body: { sid: session.sid, token: session.token, ...body }, headers });
+    return call(wt.watchBeat, { body: { sid: session.sid, token: session.token, ...body }, headers, ...(socket ? { socket } : {}) });
   }
   /** Contiguous playback from `from` to `to` seconds, one beat per `step`. */
   async function play(session, from, to, { step = 5, ...extra } = {}) {

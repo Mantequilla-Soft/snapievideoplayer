@@ -48,6 +48,8 @@ const geoip = require('geoip-lite');
 const db = require('./db');
 const { isPlaceholderStatus } = require('./videoStatus');
 const { resolveShare, recordShareView } = require('./shareViews');
+const { clientIp } = require('./clientIp');
+const { verifySessionVouch } = require('./sessionVouch');
 
 const LOG_COLLECTION = process.env.WATCH_LOG_COLLECTION || 'view-durations';
 const SESSION_COLLECTION = process.env.WATCH_SESSION_COLLECTION || 'view-sessions';
@@ -217,6 +219,37 @@ const incubationName = (v) => {
   const h = String(v || '').trim().toLowerCase();
   return HANDLE_RE.test(h) ? h : null;
 };
+
+/* 🚨 A HANDLE IS ONLY CREDITED WITH PROOF. The handle arrives from the client, so
+ * on its own anyone could build anyone's onboarding hour. The proof is the session
+ * vouch 3speak.tv's API already hands a signed-in warm-up user (sessionVouch.js):
+ * `3speak-podcasts|progress-vouch|~<handle>|session|<ms>`, signed by @threespeak,
+ * the same day-long vouch that moves their listening progress on the checker. The
+ * site sends it as `incubationVouch: { signature, timestamp }`.
+ *
+ * INCUBATION_VOUCH_MODE: 'log' (default) credits a handle without a good vouch as
+ * before and logs one `[incubation-vouch] ... (logged)` line; 'enforce' credits
+ * only a proven handle. Read per request. */
+const incubationVouchMode = () => (String(process.env.INCUBATION_VOUCH_MODE || '').trim().toLowerCase() === 'enforce' ? 'enforce' : 'log');
+
+/** The incubation handle of this request, when it is proven (or the mode is 'log'). */
+async function provenIncubationViewer(body, where) {
+  const handle = incubationName(body?.incubationViewer);
+  if (!handle) return null;
+  const v = body?.incubationVouch;
+  const sent = !!v && typeof v === 'object';
+  if (sent && await verifySessionVouch({ user: `~${handle}`, kind: 'progress', signature: v.signature, timestamp: v.timestamp })) {
+    return handle;
+  }
+  // The handle itself is not logged: the video is enough to follow a rollout.
+  const reason = sent ? 'invalid' : 'missing';
+  if (incubationVouchMode() === 'enforce') {
+    console.log(`[incubation-vouch] ${reason} for ${where} (refused)`);
+    return null;
+  }
+  console.log(`[incubation-vouch] ${reason} for ${where} (logged)`);
+  return handle;
+}
 const HEATMAP_COLLECTION = process.env.WATCH_HEATMAP_COLLECTION || 'view-heatmaps';
 const BEAT_SECONDS = Math.max(1, parseInt(process.env.WATCH_BEAT_SECONDS, 10) || 5);
 // Number of timeline slices in the heatmap (YouTube uses 100). Fixed per video
@@ -322,20 +355,12 @@ async function ensureIndexes() {
   }
 }
 
-// Real client IP — the player sits behind nginx which sets X-Real-IP /
-// X-Forwarded-For. Fall back to the socket address for direct hits.
+// Real client IP: clientIp.js reads the proxy's headers only from the proxy itself.
 //
 // The IP is read, used, and dropped inside a single request: it is resolved to a
 // country by countryOf() below and NEVER persisted — not to `view-durations`, not
 // to the ephemeral `view-sessions`, not to the HMAC token. Nothing downstream can
 // recover it.
-function clientIp(req) {
-  const xri = req.headers['x-real-ip'];
-  if (xri) return String(xri).trim();
-  const xff = req.headers['x-forwarded-for'];
-  if (xff) return String(xff).split(',')[0].trim();
-  return req.socket?.remoteAddress || req.ip || 'unknown';
-}
 
 // Keyed hashes of a REWARD viewer's address, never the address itself: same
 // `viewer_ip_hash` = same connection, same `viewer_net_hash` = same /24 (/48 for
@@ -397,31 +422,50 @@ function bucketIndex(pos, durationSec, n) {
   const i = Math.floor((pos / durationSec) * n);
   return Math.min(n - 1, Math.max(0, i));
 }
-// Resolve + bound the duration used for %/bucketing. The player-reported
-// duration reflects the ACTUAL media timeline the viewer scrubs, so we prefer
-// it over the stored doc value WHEN they roughly agree — the doc value is
-// sometimes stale/wrong for a genuinely-remuxed video.
+// The length used for % watched and for the heatmap axis.
 //
-// But under HLS/MSE, a player-reported duration read too early (right at
-// 'play', before VHS reconciles the full manifest) can transiently report
-// only the buffered-so-far segment span — a real production case sent 6s for
-// a 120s video this way. A client duration that's WILDLY smaller than the
-// doc's is far more likely to be that race than a genuinely 20x-shorter
-// remux, so distrust it and fall back to the doc instead of letting a bad
-// client number poison retention/analytics for the whole session.
-const DURATION_DISAGREEMENT_RATIO = 0.5; // client below 50% of the doc value is untrusted
-function resolveDuration(clientDur, docDur) {
-  const c = Number(clientDur);
-  const d = Number(docDur);
-  const docValid = Number.isFinite(d) && d > 0 && d < 86400;
-  const clientValid = Number.isFinite(c) && c > 0 && c < 86400;
-
-  if (clientValid && docValid && c < d * DURATION_DISAGREEMENT_RATIO) {
-    return d; // client is suspiciously short next to a trusted doc value — use the doc
-  }
-  if (clientValid) return c;
-  if (docValid) return d;
-  return 0;
+// 🚨 THE VIDEO'S OWN RECORD DECIDES, NOT THE PLAYER. The stored duration comes
+// from the upload service; the number in the request body is whatever the client
+// chose to send. The axis is shared: the first session for a video creates the
+// heatmap document, and every later session buckets against its `duration`. A
+// reported length taken from one client would therefore set how much of the
+// timeline every later viewer has to cover, and with it whether anyone can reach
+// the VIEWER_MIN_PCT bar the rewards ask for. So a stored duration always wins,
+// and the reported one is used only for a video that has none, for that session
+// alone (see `durationTrusted` below: such a session never touches the shared
+// heatmap document).
+//
+// Under HLS/MSE a player reading at 'play' can also report just the buffered
+// span (6 s for a 120 s video was seen in production), which is one more reason
+// the stored value is the better source whenever there is one.
+const MAX_DURATION_SEC = 86400;
+const validDuration = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 && n < MAX_DURATION_SEC ? n : 0;
+};
+/** The length the video's own record gives, in seconds, or 0 when it has none.
+ *  A length a player filled in through POST /api/duration is still only reported. */
+function knownDuration(video) {
+  if (video?.durationSource === 'player') return 0;
+  return validDuration(video?.duration);
+}
+/** { duration, trusted }: the known length when there is one, else the reported one. */
+function resolveDuration(clientDur, video) {
+  const known = knownDuration(video);
+  if (known) return { duration: known, trusted: true };
+  return { duration: validDuration(clientDur) || validDuration(video?.duration), trusted: false };
+}
+// A stored heatmap axis is kept while it stays within these bounds of the known
+// length. Older documents took their axis from the first session's reported
+// duration, so a few disagree with the video; outside the bounds the buckets
+// were filled on the wrong scale and the axis is rebuilt from the known length.
+// The upper bound stays below 1/0.75: on a longer axis a complete watch could not
+// cover the VIEWER_MIN_PCT share of it.
+const AXIS_MIN_RATIO = 0.8;
+const AXIS_MAX_RATIO = 1.25;
+function axisAgrees(stored, known) {
+  const s = Number(stored);
+  return Number.isFinite(s) && s >= known * AXIS_MIN_RATIO && s <= known * AXIS_MAX_RATIO;
 }
 function clampPos(pos, durationSec) {
   const p = Number(pos);
@@ -466,10 +510,12 @@ function resolveIdentity(req, owner, permlinks) {
 
 /**
  * POST /api/watch/start — open a measured watch session.
- * body: { owner, permlink, type: 'legacy'|'embed', duration?, position?, share?, shareViewerToken? }
- * `share` is the sharer from a share link (see shareViews.js).
- * `duration` (player.duration()) is preferred for %/heatmap alignment; `position`
- * is where playback currently is (non-zero if the viewer opened at a timestamp).
+ * body: { owner, permlink, type: 'legacy'|'embed', duration?, position?, share?, shareViewerToken?, shareTicket? }
+ * `share` is the sharer from a share link, `shareTicket` the ticket GET
+ * /api/share/ticket issued for it (see shareViews.js).
+ * `duration` (player.duration()) is only used when the video's record has no
+ * length (see resolveDuration); `position` is where playback currently is
+ * (non-zero if the viewer opened at a timestamp).
  */
 async function watchStart(req, res) {
   try {
@@ -509,12 +555,12 @@ async function watchStart(req, res) {
     // never be served. Without it the forecast quietly oversells to paying users.
     const premium = req.body?.premium === true;
 
-    const duration = resolveDuration(req.body?.duration, video.duration);
+    const { duration, trusted: durationTrusted } = resolveDuration(req.body?.duration, video);
     if (duration <= 0) {
       // Can't measure a %/heatmap without a duration.
       return res.json({ tracked: false, reason: 'no_duration' });
     }
-    const durationSec = Math.round(duration);
+    const durationSec = Math.max(1, Math.round(duration));
     // Canonical key for the row + heatmap: the embed collection resolves
     // permlink → hive_permlink, so use the real doc permlink.
     const keyPermlink = video.permlink || permlink;
@@ -522,25 +568,52 @@ async function watchStart(req, res) {
     // Ensure the per-video heatmap doc exists with a stable duration + zeroed
     // buckets, and bump its session count. Beats bucket against the doc's stored
     // duration so every session aligns to the same axis.
+    //
+    // Only with a KNOWN length. A session whose length was only reported by its
+    // own client buckets against that for itself and leaves the shared document
+    // alone, so no single client can set the axis for everybody else.
     const database = db.getDb();
     const now = new Date();
-    const hm = await database.collection(HEATMAP_COLLECTION).findOneAndUpdate(
-      { owner, permlink: keyPermlink },
-      {
-        $setOnInsert: {
-          owner, permlink: keyPermlink, type,
-          duration: durationSec, bucketCount: BUCKET_COUNT,
-          buckets: new Array(BUCKET_COUNT).fill(0),
-          createdAt: now,
+    let heatmapDuration = durationSec;
+    let bucketCount = BUCKET_COUNT;
+    if (durationTrusted) {
+      const heatmaps = database.collection(HEATMAP_COLLECTION);
+      const hm = await heatmaps.findOneAndUpdate(
+        { owner, permlink: keyPermlink },
+        {
+          $setOnInsert: {
+            owner, permlink: keyPermlink, type,
+            duration: durationSec, bucketCount: BUCKET_COUNT,
+            buckets: new Array(BUCKET_COUNT).fill(0),
+            createdAt: now,
+          },
+          $inc: { sessions: 1 },
+          $set: { updatedAt: now },
         },
-        $inc: { sessions: 1 },
-        $set: { updatedAt: now },
-      },
-      { upsert: true, returnDocument: 'after' },
-    );
-    const hmDoc = hm?.value ?? hm;
-    const heatmapDuration = hmDoc?.duration || durationSec;
-    const bucketCount = hmDoc?.bucketCount || BUCKET_COUNT;
+        { upsert: true, returnDocument: 'after' },
+      );
+      const hmDoc = hm?.value ?? hm;
+      heatmapDuration = hmDoc?.duration || durationSec;
+      bucketCount = hmDoc?.bucketCount || BUCKET_COUNT;
+      if (!axisAgrees(heatmapDuration, durationSec)) {
+        // Rebuilt on the known length. The old counts sit on the wrong scale, so
+        // they are dropped rather than carried over. Conditional on the stored
+        // axis, so two sessions starting together reset it once.
+        await heatmaps.updateOne(
+          { owner, permlink: keyPermlink, duration: hmDoc?.duration },
+          {
+            $set: {
+              duration: durationSec, bucketCount: BUCKET_COUNT,
+              buckets: new Array(BUCKET_COUNT).fill(0),
+              axisResetAt: now, updatedAt: now,
+            },
+          },
+        );
+        console.warn(`[watch-start] heatmap axis of ${owner}/${keyPermlink} rebuilt: stored=${heatmapDuration}s known=${durationSec}s`);
+        heatmapDuration = durationSec;
+        bucketCount = BUCKET_COUNT;
+      }
+    }
 
     // Geolocate on ingest, then throw the IP away. `country` (ISO-3166 alpha-2) is
     // the ONLY thing derived from it that we keep — an aggregate statistic, not
@@ -564,7 +637,7 @@ async function watchStart(req, res) {
     // An incubating viewer, who has no Hive name to be the `viewer` above. Held
     // on the session for the same reason: the credit is decided from beats we
     // time ourselves, so the identity has to be fixed when the session opens.
-    const incViewer = incubationName(req.body?.incubationViewer);
+    const incViewer = await provenIncubationViewer(req.body, `${owner}/${keyPermlink}`);
     // A share link (share bounties, see shareViews.js). Its own token, separate from
     // viewerToken: proving who is watching for a share must not start storing a
     // name on the session for somebody who never opted into rewards. Only the
@@ -582,6 +655,9 @@ async function watchStart(req, res) {
         ip: clientIp(req),
         source: normalizeSource(req.body?.source),
         origin: req.headers?.origin,
+        // Issued by GET /api/share/ticket for this video, this sharer and this address.
+        ticket: req.body?.shareTicket,
+        videoId: video._id,
         now: now.getTime(),
       })
       : null;
@@ -596,6 +672,9 @@ async function watchStart(req, res) {
       incViewer: incViewer || null,
       durationMs,
       heatmapDuration,     // seconds — stable axis for bucketing
+      // False when the length came only from this session's own client: then the
+      // shared heatmap is left alone and the share bar does not shrink with it.
+      durationTrusted,
       bucketCount,
       country,             // ISO-3166 alpha-2, resolved on ingest; the IP is gone
       premium,             // ad-free playback — excluded from sellable ad inventory
@@ -719,7 +798,9 @@ async function watchBeat(req, res) {
       },
     );
 
-    if (Object.keys(incs).length) {
+    // A session on a length only its own client reported has no shared axis to
+    // fill (see watchStart). Older sessions have no flag and fill as before.
+    if (Object.keys(incs).length && s.durationTrusted !== false) {
       await database.collection(HEATMAP_COLLECTION).updateOne(
         { owner: s.owner, permlink: s.permlink },
         { $inc: incs, $set: { updatedAt: new Date(now) } },
@@ -767,7 +848,9 @@ async function watchBeat(req, res) {
 
     await recordViewerReward(database, s, { watchedPct, contentSeconds }, viewerIpHashes(clientIp(req)));
     await recordIncubationWatch(database, s, { contentSeconds: visibleContentSeconds });
-    await recordShareView(database, s, { visibleContentSeconds, sessionCollection: SESSION_COLLECTION });
+    await recordShareView(database, s, {
+      visibleContentSeconds, accumulatedMs, ip: clientIp(req), sessionCollection: SESSION_COLLECTION,
+    });
 
     res.json({ watchedSeconds, contentSeconds, watchedPct, videoDuration, position: curPos });
   } catch (error) {

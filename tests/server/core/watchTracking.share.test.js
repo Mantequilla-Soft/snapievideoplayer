@@ -6,6 +6,8 @@ import { resetDb, closeTestDb } from '../../helpers/mongo.js';
 import {
   loadTracking, driver, seedVideo, freezeClock, tick, one, rows, mintToken, HEADERS,
 } from './_helpers/tracking.js';
+import { fakeRes } from './_helpers/http.js';
+import { require, rootPath } from './_helpers/load.js';
 
 let wt;
 let db;
@@ -24,6 +26,8 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
+  // The per-day limits are counted in memory; every test starts from none.
+  require(rootPath('shareViews.js'))._resetLimits();
   freezeClock();
   await resetDb();
   await seedVideo({ duration: 120 }); // badadib/abc123
@@ -77,6 +81,14 @@ describe('a share view', () => {
     expect(await views()).toEqual([]);
     await d.play(s, 15, 20, { step: 5 });
     expect(await views()).toHaveLength(1);
+  });
+
+  it('a length reported only by the client does not lower the bar', async () => {
+    await resetDb();
+    await seedVideo({ duration: undefined });
+    const s = (await d.start({ source: '3speak', share: 'alice', duration: 20 }, SITE)).body;
+    await d.play(s, 0, 20, { step: 5 });
+    expect(await views()).toEqual([]);
   });
 
   it('the same connection on the same video and day has the same key; another day or video does not', async () => {
@@ -176,5 +188,201 @@ describe('no share view', () => {
     } finally {
       await dbh.command({ collMod: 'share_views', validator: {} });
     }
+  });
+});
+
+describe('share tickets (GET /api/share/ticket)', () => {
+  const sv = require(rootPath('shareViews.js'));
+  const LOOPBACK = { remoteAddress: '127.0.0.1' };
+  async function askTicket(query, headers = SITE) {
+    const res = fakeRes();
+    await sv.shareTicket({ query, headers, socket: LOOPBACK }, res);
+    return res;
+  }
+  const ticketFor = async (s = 'alice', v = 'badadib/abc123', headers = SITE) => (await askTicket({ v, s }, headers)).body.ticket;
+  let log;
+  beforeEach(() => {
+    sv._resetLimits();
+    log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  const logged = () => log.mock.calls.map((c) => c[0]).filter((l) => /^\[share-/.test(l));
+
+  it('issues a ticket for a video, never cached', async () => {
+    const res = await askTicket({ v: 'badadib/my-hive-post', s: '@Alice' });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['Cache-Control']).toBe('no-store');
+    expect(res.body.ticket).toMatch(/^[\w-]+\.[\w-]+$/);
+    expect(res.body.expiresIn).toBe(3600);
+  });
+
+  it.each([
+    [{ v: 'badadib', s: 'alice' }],
+    [{ v: 'badadib/abc123', s: 'no spaces!' }],
+    [{ v: 'badadib/abc123' }],
+    [{ v: ['badadib/abc123'], s: 'alice' }],
+  ])('400 for %j', async (query) => {
+    expect((await askTicket(query)).statusCode).toBe(400);
+  });
+
+  it('404 for a video that does not exist', async () => {
+    expect((await askTicket({ v: 'badadib/nothing', s: 'alice' })).statusCode).toBe(404);
+  });
+
+  it('answers 429 past SHARE_TICKETS_PER_IP_HOUR for one address', async () => {
+    vi.stubEnv('SHARE_TICKETS_PER_IP_HOUR', '2');
+    expect((await askTicket({ v: 'badadib/abc123', s: 'alice' })).statusCode).toBe(200);
+    expect((await askTicket({ v: 'badadib/abc123', s: 'alice' })).statusCode).toBe(200);
+    expect((await askTicket({ v: 'badadib/abc123', s: 'alice' })).statusCode).toBe(429);
+    expect((await askTicket({ v: 'badadib/abc123', s: 'alice' }, { ...SITE, 'x-real-ip': '198.51.100.9' })).statusCode).toBe(200);
+  });
+
+  it('answers 500 when the lookup fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(require(rootPath('db.js')), 'findEmbedVideo').mockRejectedValue(new Error('down'));
+    const res = await askTicket({ v: 'badadib/abc123', s: 'alice' });
+    expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }]);
+  });
+
+  it('gives no ticket without a secret', async () => {
+    vi.stubEnv('SHARE_HASH_SECRET', '');
+    const res = await askTicket({ v: 'badadib/abc123', s: 'alice' });
+    expect(res.body).toEqual({ ticket: null, expiresIn: 0 });
+  });
+
+  it('a session with a good ticket is ticketed, and so is its view', async () => {
+    const s = await watch(30, { shareTicket: await ticketFor() });
+    expect(await one('view-sessions', { sid: s.sid })).toMatchObject({ shareTicketed: true, shareTicket: expect.stringMatching(/^[0-9a-f]{24}$/) });
+    const [row] = await views();
+    expect(row.ticketed).toBe(true);
+    expect(logged()).toEqual([]);
+  });
+
+  describe('in log mode (the default)', () => {
+    it('a session without a ticket still counts, with one line logged', async () => {
+      await watch(30);
+      expect((await views()).map((v) => v.ticketed)).toEqual([false]);
+      expect(logged()).toEqual(['[share-ticket] missing for badadib/abc123 share=alice (logged)']);
+    });
+
+    it('a reused ticket still counts, with one line logged', async () => {
+      const t = await ticketFor();
+      await watch(30, { shareTicket: t });
+      await watch(30, { shareTicket: t }, { ...SITE, 'user-agent': 'other' });
+      expect(await views()).toHaveLength(2);
+      expect(logged()).toEqual(['[share-ticket] reused for badadib/abc123 share=alice (logged)']);
+    });
+  });
+
+  describe('in enforce mode', () => {
+    beforeEach(() => { vi.stubEnv('SHARE_TICKET_MODE', 'enforce'); });
+
+    it('counts a session with a good ticket', async () => {
+      await watch(30, { shareTicket: await ticketFor() });
+      expect(await views()).toHaveLength(1);
+    });
+
+    it('counts nothing without a ticket, or with one that is tampered with or for something else', async () => {
+      await seedVideo({ permlink: 'other', hive_permlink: 'other-post' });
+      const good = await ticketFor();
+      const [payload, sig] = good.split('.');
+      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
+      const tampered = `${Buffer.from(JSON.stringify({ ...claims, s: 'carol' })).toString('base64url')}.${sig}`;
+      await watch(40);
+      await watch(40, { shareTicket: 'junk' });
+      await watch(40, { shareTicket: tampered });
+      await watch(40, { shareTicket: await ticketFor('alice', 'badadib/other') });
+      await watch(40, { shareTicket: await ticketFor('carol') });
+      await watch(40, { shareTicket: good }, { ...SITE, 'x-real-ip': '198.51.100.9' });
+      expect(await views()).toEqual([]);
+      expect(logged()).toEqual([
+        '[share-ticket] missing for badadib/abc123 share=alice (refused)',
+        '[share-ticket] malformed for badadib/abc123 share=alice (refused)',
+        '[share-ticket] signature for badadib/abc123 share=alice (refused)',
+        '[share-ticket] video for badadib/abc123 share=alice (refused)',
+        '[share-ticket] sharer for badadib/abc123 share=alice (refused)',
+        '[share-ticket] address for badadib/abc123 share=alice (refused)',
+      ]);
+      // The session itself is tracked all the same, only without the share.
+      expect((await rows('view-sessions')).every((s) => !s.share)).toBe(true);
+    });
+
+    it('counts nothing for an expired ticket', async () => {
+      const t = await ticketFor();
+      tick(3601 * 1000);
+      await watch(40, { shareTicket: t });
+      expect(await views()).toEqual([]);
+    });
+
+    it('one ticket writes one view: a second session with it is refused', async () => {
+      const t = await ticketFor();
+      const a = (await d.start({ source: '3speak', share: 'alice', shareTicket: t }, SITE)).body;
+      const b = (await d.start({ source: '3speak', share: 'alice', shareTicket: t }, SITE)).body;
+      await d.play(a, 0, 30, { headers: SITE });
+      await d.play(b, 0, 40, { headers: SITE });
+      const all = await views();
+      expect(all.map((v) => v.sid)).toEqual([a.sid]);
+      expect((await one('view-sessions', { sid: b.sid })).shareRefused).toBe('ticket_used');
+      expect(logged()).toEqual(['[share-ticket] reused for badadib/abc123 share=alice (refused)']);
+    });
+  });
+});
+
+describe('share views: real time and limits', () => {
+  const sv = require(rootPath('shareViews.js'));
+  let log;
+  beforeEach(() => {
+    sv._resetLimits();
+    log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  it('needs half the bar in real time: content played fast does not get there sooner', async () => {
+    const s = (await d.start({ source: '3speak', share: 'alice' }, SITE)).body;
+    // 5 s of content every 2 s of real time: 30 s of content after 12 s.
+    for (let p = 5; p <= 30; p += 5) await d.beat(s, { after: 2000, position: p });
+    expect(await views()).toEqual([]);
+    await d.beat(s, { after: 2000, position: 35 });
+    expect(await views()).toEqual([]);           // 14 s
+    await d.beat(s, { after: 2000, position: 40 });
+    expect(await views()).toHaveLength(1);       // 16 s
+  });
+
+  it('SHARE_MIN_WALL_RATIO sets that share', async () => {
+    vi.stubEnv('SHARE_MIN_WALL_RATIO', '1');
+    const s = (await d.start({ source: '3speak', share: 'alice' }, SITE)).body;
+    for (let p = 5; p <= 50; p += 5) await d.beat(s, { after: 2500, position: p });
+    expect(await views()).toEqual([]);           // 25 s
+    await d.beat(s, { after: 5000, position: 55 });
+    expect(await views()).toHaveLength(1);       // 30 s
+  });
+
+  it('counts at most SHARE_VIEWS_PER_IP_DAY views a day from one address', async () => {
+    vi.stubEnv('SHARE_VIEWS_PER_IP_DAY', '2');
+    vi.stubEnv('SHARE_VIEWS_PER_SHARER_NET_DAY', '0');
+    await watch(30, { share: 'alice' });
+    await watch(30, { share: 'bobby' });
+    const third = await watch(30, { share: 'carol' });
+    expect((await views()).map((v) => v.sharer)).toEqual(['alice', 'bobby']);
+    expect((await one('view-sessions', { sid: third.sid })).shareRefused).toBe('limit_address');
+    expect(log.mock.calls.map((c) => c[0])).toContain('[share-limit] address limit reached for badadib/abc123 share=carol');
+    await watch(30, { share: 'carol' }, { ...SITE, 'x-real-ip': '198.51.100.9' });
+    tick(24 * 3600 * 1000);
+    await watch(30, { share: 'dave1' });
+    expect((await views()).map((v) => v.sharer)).toEqual(['alice', 'bobby', 'carol', 'dave1']);
+  });
+
+  it('counts at most SHARE_VIEWS_PER_SHARER_NET_DAY views for one sharer from one network', async () => {
+    vi.stubEnv('SHARE_VIEWS_PER_SHARER_NET_DAY', '1');
+    await watch(30);
+    await watch(30, {}, { ...SITE, 'x-real-ip': '203.0.113.8' });            // same /24
+    await watch(30, { share: 'bobby' }, { ...SITE, 'x-real-ip': '203.0.113.8' }); // another sharer
+    await watch(30, {}, { ...SITE, 'x-real-ip': '198.51.100.9' });           // another network
+    expect((await views()).map((v) => v.sharer)).toEqual(['alice', 'bobby', 'alice']);
+  });
+
+  it('0 turns a limit off', async () => {
+    vi.stubEnv('SHARE_VIEWS_PER_IP_DAY', '0');
+    vi.stubEnv('SHARE_VIEWS_PER_SHARER_NET_DAY', '0');
+    for (let i = 0; i < 6; i++) await watch(30);
+    expect(await views()).toHaveLength(6);
   });
 });

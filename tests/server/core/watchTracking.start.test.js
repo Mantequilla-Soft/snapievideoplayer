@@ -139,29 +139,38 @@ describe('watchStart: opening a session', () => {
 });
 
 describe('watchStart: the duration used for % and the heatmap', () => {
-  const durationFor = async (body, docDuration) => {
+  const sessionFor = async (body, docDuration) => {
     await resetDb();
     await seedVideo({ duration: docDuration });
     const { sid } = (await d.start(body)).body;
-    return (await one('view-sessions', { sid })).heatmapDuration;
+    return one('view-sessions', { sid });
   };
+  const durationFor = async (body, docDuration) => (await sessionFor(body, docDuration)).heatmapDuration;
 
-  it('prefers the player duration when it roughly agrees with the stored one', async () => {
-    expect(await durationFor({ duration: 38.6 }, 40)).toBe(39);
-    expect(await durationFor({ duration: 20 }, 40)).toBe(20); // exactly half is still trusted
-  });
-
-  it('uses the stored duration when the player reports less than half of it', async () => {
+  it('uses the stored duration whatever the player reports', async () => {
+    expect(await durationFor({ duration: 38.6 }, 40)).toBe(40);
     expect(await durationFor({ duration: 6 }, 120)).toBe(120);
-  });
-
-  it('uses the player duration when the stored one is missing or absurd', async () => {
-    expect(await durationFor({ duration: 75 }, undefined)).toBe(75);
-    expect(await durationFor({ duration: 75 }, 90000)).toBe(75);
-  });
-
-  it('uses the stored duration when the player sends none', async () => {
+    expect(await durationFor({ duration: 86399 }, 120)).toBe(120);
     expect(await durationFor({}, 40)).toBe(40);
+    const s = await sessionFor({ duration: 86399 }, 120);
+    expect([s.durationMs, s.durationTrusted]).toEqual([120000, true]);
+  });
+
+  it('rounds a fractional stored duration, never below one second', async () => {
+    expect(await durationFor({}, 38.6)).toBe(39);
+    expect(await durationFor({}, 0.2)).toBe(1);
+  });
+
+  it('uses the player duration only when the stored one is missing or absurd, for that session alone', async () => {
+    expect(await durationFor({ duration: 75 }, undefined)).toBe(75);
+    const s = await sessionFor({ duration: 75 }, 90000);
+    expect([s.heatmapDuration, s.durationTrusted]).toEqual([75, false]);
+    // No shared heatmap document is created from it, and its beats fill none.
+    expect(await rows('view-heatmaps')).toEqual([]);
+    const own = (await d.start({ duration: 75 })).body;
+    const last = await d.play(own, 0, 20);
+    expect(last.body).toMatchObject({ videoDuration: 75, contentSeconds: 20 });
+    expect(await rows('view-heatmaps')).toEqual([]);
   });
 });
 
@@ -176,13 +185,53 @@ describe('watchStart: the per-video heatmap document', () => {
     expect((await one('view-heatmaps')).sessions).toBe(2);
   });
 
-  it('keeps the first duration as the axis every later session buckets against', async () => {
+  it('takes its axis from the stored duration, not from the first session\'s report', async () => {
     await seedVideo();
-    await d.start({ duration: 40 });
+    await d.start({ duration: 86399 });
     const { sid } = (await d.start({ duration: 44 })).body;
     expect((await one('view-heatmaps')).duration).toBe(40);
     const s = await one('view-sessions', { sid });
-    expect([s.durationMs, s.heatmapDuration]).toEqual([44000, 40]);
+    expect([s.durationMs, s.heatmapDuration]).toEqual([40000, 40]);
+  });
+
+  it('keeps a stored axis that roughly agrees with the stored duration', async () => {
+    await seedVideo();
+    const database = await testDb();
+    await database.collection('view-heatmaps').insertOne({
+      owner: 'badadib', permlink: 'abc123', type: 'embed', duration: 44, bucketCount: 100,
+      buckets: new Array(100).fill(3), sessions: 9,
+    });
+    const { sid } = (await d.start()).body;
+    const hm = await one('view-heatmaps');
+    expect([hm.duration, hm.buckets[0], hm.sessions]).toEqual([44, 3, 10]);
+    expect((await one('view-sessions', { sid })).heatmapDuration).toBe(44);
+  });
+
+  it.each([[86399], [20]])('rebuilds a stored axis of %ss that disagrees strongly with the stored duration', async (stored) => {
+    await seedVideo();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const database = await testDb();
+    await database.collection('view-heatmaps').insertOne({
+      owner: 'badadib', permlink: 'abc123', type: 'embed', duration: stored, bucketCount: 10,
+      buckets: new Array(10).fill(7), sessions: 4,
+    });
+    const s = (await d.start()).body;
+    const hm = await one('view-heatmaps');
+    expect([hm.duration, hm.bucketCount, hm.sessions]).toEqual([40, 100, 5]);
+    expect(hm.buckets).toEqual(new Array(100).fill(0));
+    expect(hm.axisResetAt).toBeInstanceOf(Date);
+    expect(warn).toHaveBeenCalledWith(`[watch-start] heatmap axis of badadib/abc123 rebuilt: stored=${stored}s known=40s`);
+    // A viewer who watches the whole video now covers all of it.
+    const last = await d.play(s, 0, 40);
+    expect(last.body.watchedPct).toBe(100);
+  });
+
+  it('lets a full watch reach the reward bar even after a session reported a day-long video', async () => {
+    await seedVideo();
+    await d.start({ duration: 86399 });
+    const s = (await d.start()).body;
+    const last = await d.play(s, 0, 40);
+    expect(last.body).toMatchObject({ videoDuration: 40, watchedPct: 100 });
   });
 });
 
@@ -214,18 +263,24 @@ describe('watchStart: privacy', () => {
 
   beforeEach(() => seedVideo());
 
-  it('resolves the country from X-Real-IP, then X-Forwarded-For, then the socket', async () => {
+  it('resolves the country from X-Real-IP, then the proxy\'s X-Forwarded-For entry, then the socket', async () => {
     expect(await countryFor({ 'x-real-ip': ' 198.51.100.9 ' })).toBe('DE');
-    expect(await countryFor({ 'x-forwarded-for': '203.0.113.7, 10.0.0.1' })).toBe('US');
+    // The proxy appends the address it saw: the last entry. Earlier ones are the client's.
+    expect(await countryFor({ 'x-forwarded-for': '198.51.100.9, 203.0.113.7' })).toBe('US');
     expect(await countryFor({}, {}, { socket: { remoteAddress: '2001:db8::1' } })).toBe('FR');
-    expect(await countryFor({}, {}, { ip: '198.51.100.9' })).toBe('DE');
+  });
+
+  it('ignores forwarding headers on a connection that did not come through the proxy', async () => {
+    const direct = { socket: { remoteAddress: '203.0.113.7' } };
+    expect(await countryFor({ 'x-real-ip': '198.51.100.9' }, {}, direct)).toBe('US');
+    expect(await countryFor({ 'x-forwarded-for': '198.51.100.9' }, {}, direct)).toBe('US');
   });
 
   it('records no country for an IP that cannot be placed or breaks the lookup', async () => {
     expect(await countryFor({ 'x-real-ip': '10.1.2.3' })).toBeNull();
     expect(await countryFor({ 'x-real-ip': THROWING_IP })).toBeNull();
     geoCalls.length = 0;
-    expect(await countryFor({})).toBeNull(); // no address at all: 'unknown'
+    expect(await countryFor({}, {}, { socket: {} })).toBeNull(); // no address at all: 'unknown'
     expect(geoCalls).toEqual([]);
   });
 

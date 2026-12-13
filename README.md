@@ -279,6 +279,8 @@ All configuration is read from the environment (`.env` via dotenv). Never commit
 | `MONGODB_COLLECTION_AUDIO` | Audio posts, for the audio hand-off | `embed-audio` |
 | `HIVE_API` | Hive RPC node for post lookups (timelines, stream posts, playlists) | `https://api.hive.blog` |
 | `AUDIO_EMBED_BASE` | The Snapie Audio player that audio and audio playlists hand off to | `https://audio.3speak.tv` |
+| `TRUSTED_PROXY_IPS` | Proxy addresses besides loopback whose `X-Real-IP` / `X-Forwarded-For` are believed. From anything else the connection's own address is used. | loopback only |
+| `TRUST_CF_CONNECTING_IP` | `true`: read `CF-Connecting-IP` from a trusted proxy. Only for an origin that accepts connections from Cloudflare alone. | `false` |
 
 **Sources and placeholders**
 
@@ -326,6 +328,10 @@ All configuration is read from the environment (`.env` via dotenv). Never commit
 | `AD_STREAM_VIEWER_MIN_SECONDS` / `AD_STREAM_VIEWER_MAX_SECONDS` | Live streams: seconds on screen to qualify, and credited seconds per stream | `300` / `AD_VIEWER_MAX_SECONDS` |
 | `AD_VIEWER_PREFS_COLLECTION` / `AD_VIEWER_WATCH_COLLECTION` | Viewer opt-ins and the reward ledger | `ad_viewer_prefs` / `ad_viewer_watch` |
 | `INCUBATION_WATCH_COLLECTION` / `INCUBATION_MAX_SECONDS` | Watch time of new users who have no Hive account yet | `incubation_watch` / `AD_VIEWER_MAX_SECONDS` |
+| `INCUBATION_VOUCH_MODE` | `log`: a new user's handle without a valid session vouch is still credited and logged; `enforce`: it is not | `log` |
+| `VOUCH_SIGNERS` / `VOUCH_PUBLIC_KEYS` | Accounts whose posting keys sign session vouches (keys read from `HIVE_API`), or fixed `STM...` keys instead | `threespeak` / none |
+| `SHARE_TICKET_MODE` | `log`: a share view without a good ticket still counts and is logged; `enforce`: it does not (see `shareViews.js` for the other `SHARE_*` settings) | `log` |
+| `SHARE_VIEWS_PER_IP_DAY` / `SHARE_VIEWS_PER_SHARER_NET_DAY` / `SHARE_TICKETS_PER_IP_HOUR` | Share view limits, counted in memory (0 = off) | `20` / `10` / `60` |
 
 ## Reference
 
@@ -353,9 +359,10 @@ CORS is open on every route. `v` is always `owner/permlink`.
 | `GET /api/timeline?post=author/permlink` | The creator timeline (chapters and link cards) of a Hive post. |
 | `GET /api/stream?v=` | Resolves a `v` with no video to a live room: `{ found, live, roomName, api, lk, host, title, thumbnail }`, or `{ found: false, endedStream: true }`. |
 | `GET /api/heatmap?v=` | Aggregate watch coverage buckets for the heatmap. |
-| `POST /api/view` | `{ owner, permlink, type: 'legacy' \| 'embed' }`. Counts a view for a playable video (never for a placeholder). |
-| `POST /api/duration` | `{ owner, permlink, duration }`. Heals a missing or wrong stored duration. |
-| `POST /api/watch/start` | Opens a server-measured watch session (`owner`, `permlink`, `type`, `duration`, `position`, optional `viewerToken`, `private`). |
+| `POST /api/view` | `{ owner, permlink, type: 'legacy' \| 'embed' }`, plain strings. Counts a view for a playable video (never for a placeholder). |
+| `POST /api/duration` | `{ owner, permlink, duration }`. Fills in a stored duration that is missing; a stored one is never changed. |
+| `POST /api/watch/start` | Opens a server-measured watch session (`owner`, `permlink`, `type`, `duration`, `position`, optional `viewerToken`, `private`, for a share link `share`, `shareViewerToken`, `shareTicket`, and for a new user `incubationViewer` with `incubationVouch: { signature, timestamp }`). `duration` is only used when the video's record has none. |
+| `GET /api/share/ticket?v=&s=<sharer>` | A short-lived ticket for a share link, bound to the video, the sharer and the asking address; the 3speak.tv watch page hands it to `/api/watch/start` as `shareTicket`. Never cached. |
 | `POST /api/watch/beat` | Heartbeat for that session. Does not touch the view counter. |
 | `GET /hls?u=<master .m3u8 URL>` (also `/hls/manifest.m3u8`) | Manifest proxy: gateway race, codec fix, playlist rewrite. Fetches only from its own gateways and bucket, and reads only a playlist (starting with `#EXTM3U`) of at most 2 MiB. |
 | `GET /seg/<file>?u=<segment URL>` | Redirects one segment to a gateway that can serve it. Not an open redirector. |

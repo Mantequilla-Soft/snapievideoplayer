@@ -6,6 +6,7 @@ import { resetDb, closeTestDb, testDb } from '../../helpers/mongo.js';
 import {
   loadTracking, driver, seedVideo, freezeClock, one, rows, optIn, mintToken, PARTNER_SECRET, OTHER_SECRET,
 } from './_helpers/tracking.js';
+import { hiveKeyPair, signVouch } from '../../helpers/vouch.js';
 
 let wt;
 let db;
@@ -205,7 +206,7 @@ describe('ad viewer reward: connection hashes', () => {
   it('a later beat without a hash never wipes the one recorded', async () => {
     vi.stubEnv('IP_HASH_SECRET', 'hash-secret');
     const { s } = await watch(30, undefined, at('203.0.113.7'));
-    await d.beat(s, { position: 35, headers: {} }); // no address: 'unknown'
+    await d.beat(s, { position: 35, headers: {}, socket: {} }); // no address: 'unknown'
     expect((await rewardRows())[0]).toMatchObject({ contentSeconds: 35, viewer_ip_hash: hmac('hash-secret', 'ip:203.0.113.7') });
   });
 
@@ -344,5 +345,58 @@ describe('incubation watch time', () => {
     });
     expect(err).toHaveBeenCalledWith('[incubation-watch] not recorded:', expect.any(String));
     expect(await incRows()).toEqual([]);
+  });
+});
+
+describe('incubation watch time: the handle has to be proven', () => {
+  const KEY = hiveKeyPair();
+  const NEWBIE = { source: '3speak', incubationViewer: 'newbie1' };
+  const vouch = (user = '~newbie1', key = KEY, timestamp = Date.now()) => ({ signature: signVouch(key, user, timestamp), timestamp });
+  let log;
+  beforeEach(() => {
+    vi.stubEnv('VOUCH_PUBLIC_KEYS', KEY.pub);
+    log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  const lines = () => log.mock.calls.map((c) => c[0]).filter((l) => l.startsWith('[incubation-vouch]'));
+
+  it('a proven handle is credited, with nothing logged', async () => {
+    await watch(10, { ...NEWBIE, incubationVouch: vouch() });
+    expect((await incRows()).map((r) => r.handle)).toEqual(['newbie1']);
+    expect(lines()).toEqual([]);
+  });
+
+  it('in log mode (the default) an unproven handle is still credited, with one line logged', async () => {
+    await watch(10, NEWBIE);
+    await watch(10, { ...NEWBIE, incubationVouch: vouch('~someone') });
+    expect(await incRows()).toHaveLength(1);
+    expect(lines()).toEqual([
+      '[incubation-vouch] missing for badadib/abc123 (logged)',
+      '[incubation-vouch] invalid for badadib/abc123 (logged)',
+    ]);
+  });
+
+  describe('in enforce mode', () => {
+    beforeEach(() => { vi.stubEnv('INCUBATION_VOUCH_MODE', 'enforce'); });
+
+    it('credits a proven handle', async () => {
+      const { s } = await watch(10, { ...NEWBIE, incubationVouch: vouch() });
+      expect((await one('view-sessions', { sid: s.sid })).incViewer).toBe('newbie1');
+      expect(await incRows()).toHaveLength(1);
+    });
+
+    it.each([
+      ['no vouch', {}],
+      ['a vouch for another handle', { incubationVouch: vouch('~someone') }],
+      ['a vouch for the Hive name of the same spelling', { incubationVouch: vouch('newbie1') }],
+      ['a vouch signed by another key', { incubationVouch: vouch('~newbie1', hiveKeyPair()) }],
+      ['a vouch older than a day', { incubationVouch: vouch('~newbie1', KEY, Date.now() - 25 * 3600 * 1000) }],
+      ['a vouch that is not an object', { incubationVouch: 'signature' }],
+    ])('credits nothing for %s, and logs the refusal', async (_label, extra) => {
+      const { s } = await watch(10, { ...NEWBIE, ...extra });
+      expect((await one('view-sessions', { sid: s.sid })).incViewer).toBeNull();
+      expect(await incRows()).toEqual([]);
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0]).toMatch(/^\[incubation-vouch\] (missing|invalid) for badadib\/abc123 \(refused\)$/);
+    });
   });
 });
