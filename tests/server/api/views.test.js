@@ -335,6 +335,25 @@ describe('POST /api/watch/beat', () => {
   });
 });
 
+describe('GET /api/share/ticket', () => {
+  it('issues an uncached ticket that a 3speak.tv watch session presents', async () => {
+    await seedEmbed({ permlink: 'sh1', hive_permlink: 'sh1-post', duration: 100 });
+    const res = await request(app).get('/api/share/ticket?v=badadib/sh1-post&s=alice');
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(typeof res.body.ticket).toBe('string');
+    const start = await request(app).post('/api/watch/start').set('Origin', 'https://3speak.tv')
+      .send({ owner: 'badadib', permlink: 'sh1', type: 'embed', source: '3speak', share: 'alice', shareTicket: res.body.ticket });
+    const session = await (await testDb()).collection('view-sessions').findOne({ sid: start.body.sid });
+    expect(session).toMatchObject({ share: 'alice', shareTicketed: true });
+  });
+
+  it('400 for a malformed request, 404 for an unknown video', async () => {
+    expect((await request(app).get('/api/share/ticket?v=badadib/x')).status).toBe(400);
+    expect((await request(app).get('/api/share/ticket?v=badadib/x&s=alice')).status).toBe(404);
+  });
+});
+
 describe('GET /api/heatmap', () => {
   it('400 for a malformed v', async () => {
     const res = await request(app).get('/api/heatmap?v=nope');

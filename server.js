@@ -7,6 +7,7 @@ require('dotenv').config();
 
 const db = require('./db');
 const watchTracking = require('./watchTracking');
+const shareViews = require('./shareViews');
 const retention = require('./retention');
 const { audioEmbedFields } = require('./audioEmbed');
 const { videoPlaylist } = require('./videoPlaylist');
@@ -1542,6 +1543,9 @@ app.post('/api/duration', async (req, res) => {
  */
 app.post('/api/watch/start', watchTracking.watchStart);
 app.post('/api/watch/beat', watchTracking.watchBeat);
+// GET /api/share/ticket?v=owner/permlink&s=sharer: a short-lived ticket the
+// 3speak.tv watch page hands to /api/watch/start for a share link (shareViews.js).
+app.get('/api/share/ticket', shareViews.shareTicket);
 // GET /api/heatmap?v=owner/permlink — aggregate timeline-coverage buckets for a
 // "most replayed" heatmap above the scrubber.
 app.get('/api/heatmap', watchTracking.getHeatmap);

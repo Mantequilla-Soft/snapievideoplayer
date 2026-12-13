@@ -478,8 +478,9 @@ function resolveIdentity(req, owner, permlinks) {
 
 /**
  * POST /api/watch/start — open a measured watch session.
- * body: { owner, permlink, type: 'legacy'|'embed', duration?, position?, share?, shareViewerToken? }
- * `share` is the sharer from a share link (see shareViews.js).
+ * body: { owner, permlink, type: 'legacy'|'embed', duration?, position?, share?, shareViewerToken?, shareTicket? }
+ * `share` is the sharer from a share link, `shareTicket` the ticket GET
+ * /api/share/ticket issued for it (see shareViews.js).
  * `duration` (player.duration()) is only used when the video's record has no
  * length (see resolveDuration); `position` is where playback currently is
  * (non-zero if the viewer opened at a timestamp).
@@ -622,6 +623,9 @@ async function watchStart(req, res) {
         ip: clientIp(req),
         source: normalizeSource(req.body?.source),
         origin: req.headers?.origin,
+        // Issued by GET /api/share/ticket for this video, this sharer and this address.
+        ticket: req.body?.shareTicket,
+        videoId: video._id,
         now: now.getTime(),
       })
       : null;
@@ -812,7 +816,9 @@ async function watchBeat(req, res) {
 
     await recordViewerReward(database, s, { watchedPct, contentSeconds }, viewerIpHashes(clientIp(req)));
     await recordIncubationWatch(database, s, { contentSeconds: visibleContentSeconds });
-    await recordShareView(database, s, { visibleContentSeconds, sessionCollection: SESSION_COLLECTION });
+    await recordShareView(database, s, {
+      visibleContentSeconds, accumulatedMs, ip: clientIp(req), sessionCollection: SESSION_COLLECTION,
+    });
 
     res.json({ watchedSeconds, contentSeconds, watchedPct, videoDuration, position: curPos });
   } catch (error) {

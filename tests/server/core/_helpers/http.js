@@ -4,7 +4,9 @@ export function fakeRes() {
   return {
     statusCode: 200,
     body: undefined,
+    headers: {},
     status(code) { this.statusCode = code; return this; },
+    set(name, value) { this.headers[name] = value; return this; },
     json(body) { this.body = body; return this; },
   };
 }
