@@ -158,6 +158,7 @@ describe('GET /api/embed: not yet playable', () => {
     await seedEmbed({ permlink: 'del-with-cid', status: 'deleted' });
     const res = await request(app).get('/api/embed?v=badadib/del-with-cid');
     expect(res.body.videoUrl).toBe(viaHls('https://gw.test/ipfs/QmDeleted/manifest.m3u8'));
+    expect(res.body).not.toHaveProperty('banned');
   });
 
   it('404 "Video not ready" for an unknown status', async () => {
@@ -195,7 +196,7 @@ describe('GET /api/embed: banned video', () => {
     const res = await request(app).get('/api/embed?v=badadib/banned-1');
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.body).toMatchObject({ isPlaceholder: true, videoUrl: DELETED, videoUrlFallback3: DELETED });
+    expect(res.body).toMatchObject({ isPlaceholder: true, banned: true, videoUrl: DELETED, videoUrlFallback3: DELETED });
     expect(JSON.stringify(res.body)).not.toContain(CID);
   });
 
@@ -215,6 +216,7 @@ describe('GET /api/embed: banned video', () => {
     await seedEmbed({ permlink: 'not-banned', banned: false });
     const res = await request(app).get('/api/embed?v=badadib/not-banned');
     expect(res.body.isPlaceholder).toBe(false);
+    expect(res.body).not.toHaveProperty('banned');
     expect(JSON.stringify(res.body)).toContain(CID);
   });
 });

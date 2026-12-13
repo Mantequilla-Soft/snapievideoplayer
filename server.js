@@ -984,7 +984,8 @@ function bannedNotice(video) {
   }
   return {
     urls: createPlaceholderUrls(placeholderUrl),
-    isPlaceholder: true
+    isPlaceholder: true,
+    banned: true
   };
 }
 
@@ -1191,6 +1192,8 @@ app.get('/api/watch', async (req, res) => {
         title: video.originalFilename || `${video.owner}/${video.permlink}`,
         status: video.status,
         isPlaceholder: result.isPlaceholder,
+        // Says why the notice plays, so 3speak.tv can show "not available" instead.
+        ...(result.banned ? { banned: true } : {}),
         strict: play.strict, // from the assigned source only (strictPlayback)
         videoUrl: proxiedManifest(result.urls.primary, 'hls', play),
         // /hls races every gateway internally, so the player needs no separate fallback
@@ -1220,6 +1223,8 @@ app.get('/api/watch', async (req, res) => {
         description: video.description || '',
         status: video.status,
         isPlaceholder: result.isPlaceholder,
+        // Says why the notice plays, so 3speak.tv can show "not available" instead.
+        ...(result.banned ? { banned: true } : {}),
         strict: play.strict, // from the assigned source only (strictPlayback)
         thumbnail: video.thumbnail
           ? transformIPFSUrl(video.thumbnail)
@@ -1339,6 +1344,8 @@ app.get('/api/embed', async (req, res) => {
       title: video.originalFilename || `${video.owner}/${video.permlink}`,
       status: video.status,
       isPlaceholder: result.isPlaceholder,
+      // Says why the notice plays, so 3speak.tv can show "not available" instead.
+      ...(result.banned ? { banned: true } : {}),
       strict: play.strict, // from the assigned source only (strictPlayback)
       videoUrl: proxiedManifest(result.urls.primary, 'hls', play),
       // /hls races every gateway internally, so equal fallbacks make the SDK drop its
