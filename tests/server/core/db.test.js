@@ -155,50 +155,40 @@ describe('incrementEmbedViews', () => {
 
 describe('updateEmbedDuration', () => {
   const seed = async (doc) => (await col(EMBED)).insertOne({ owner: 'badadib', permlink: 'asset1', hive_permlink: 'my-post', ...doc });
-  const stored = async () => (await (await col(EMBED)).findOne({ permlink: 'asset1' })).duration;
+  const stored = async () => (await (await col(EMBED)).findOne({ permlink: 'asset1' }));
 
-  it('fills a missing or zero duration', async () => {
-    await seed({});
+  it.each([[{}], [{ duration: 0 }], [{ duration: null }], [{ duration: 'abc' }], [{ duration: -4 }]])('fills a missing duration (%j) and marks it as reported by a player', async (doc) => {
+    await seed(doc);
     expect(await db.updateEmbedDuration('badadib', 'asset1', 120)).toBe(true);
-    expect(await stored()).toBe(120);
+    const row = await stored();
+    expect([row.duration, row.durationSource]).toEqual([120, 'player']);
+    expect(row.durationFilledAt).toBeInstanceOf(Date);
   });
 
-  it('grows a too-small duration', async () => {
-    await seed({ duration: 0 });
-    await db.updateEmbedDuration('badadib', 'asset1', 6);
-    expect(await db.updateEmbedDuration('badadib', 'asset1', 120)).toBe(true);
-    expect(await stored()).toBe(120);
-  });
-
-  it('refuses to shrink a stored duration below half, and warns', async () => {
+  it('never changes a stored duration, up or down', async () => {
     await seed({ duration: 120 });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(await db.updateEmbedDuration('badadib', 'asset1', 6)).toBe(false);
-    expect(await stored()).toBe(120);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('refusing to shrink badadib/asset1: stored=120s proposed=6s'));
+    expect(await db.updateEmbedDuration('badadib', 'asset1', 86000)).toBe(false);
+    expect(await db.updateEmbedDuration('badadib', 'asset1', 121)).toBe(false);
+    const row = await stored();
+    expect(row.duration).toBe(120);
+    expect(row).not.toHaveProperty('durationSource');
   });
 
-  it('allows a correction down to half of the stored value', async () => {
-    await seed({ duration: 120 });
-    expect(await db.updateEmbedDuration('badadib', 'asset1', 60)).toBe(true);
-    expect(await stored()).toBe(60);
+  it('fills only once: a second reading does not replace the first', async () => {
+    await seed({ duration: 0 });
+    expect(await db.updateEmbedDuration('badadib', 'asset1', 6)).toBe(true);
+    expect(await db.updateEmbedDuration('badadib', 'asset1', 120)).toBe(false);
+    expect((await stored()).duration).toBe(6);
   });
 
-  it('treats an unreadable stored value as missing', async () => {
-    await seed({ duration: 'abc' });
-    expect(await db.updateEmbedDuration('badadib', 'asset1', 5)).toBe(true);
-    expect(await stored()).toBe(5);
-  });
-
-  it('updates through the Hive permlink when the 3speak permlink does not match', async () => {
-    await seed({ duration: 100 });
+  it('finds the video through the Hive permlink when the 3speak permlink does not match', async () => {
+    await seed({});
     expect(await db.updateEmbedDuration('badadib', 'my-post', 101)).toBe(true);
-    expect(await stored()).toBe(101);
+    expect((await stored()).duration).toBe(101);
   });
 
-  it('reports false when nothing changed or nothing matched', async () => {
-    await seed({ duration: 100 });
-    expect(await db.updateEmbedDuration('badadib', 'asset1', 100)).toBe(false);
+  it('reports false when nothing matched', async () => {
     expect(await db.updateEmbedDuration('badadib', 'missing', 100)).toBe(false);
   });
 });

@@ -418,15 +418,17 @@ const validDuration = (v) => {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 && n < MAX_DURATION_SEC ? n : 0;
 };
-/** The length the video's own record gives, in seconds, or 0 when it has none. */
+/** The length the video's own record gives, in seconds, or 0 when it has none.
+ *  A length a player filled in through POST /api/duration is still only reported. */
 function knownDuration(video) {
+  if (video?.durationSource === 'player') return 0;
   return validDuration(video?.duration);
 }
 /** { duration, trusted }: the known length when there is one, else the reported one. */
 function resolveDuration(clientDur, video) {
   const known = knownDuration(video);
   if (known) return { duration: known, trusted: true };
-  return { duration: validDuration(clientDur), trusted: false };
+  return { duration: validDuration(clientDur) || validDuration(video?.duration), trusted: false };
 }
 // A stored heatmap axis is kept while it stays within these bounds of the known
 // length. Older documents took their axis from the first session's reported

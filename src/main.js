@@ -1556,7 +1556,7 @@ async function resolveStream(videoParam) {
   }
 }
 
-// Self-heal duration: update DB if stored duration is null/0/wrong
+// Self-heal duration: fill in a stored duration that is missing
 async function healDuration(videoData, realDuration) {
   try {
     const response = await fetch('/api/duration', {
@@ -1621,30 +1621,24 @@ function getStableDuration(maxWaitMs = 1500) {
   });
 }
 
-// Self-heal duration on first play, but guarded against the read-too-early
-// race above: growing a missing/zero stored duration is safe to do off a
-// single read (there's nothing to corrupt), but SHRINKING an already-stored
-// duration — the exact shape of the bug — waits for a stabilized reading
-// first, so a transient short buffer-span never overwrites a good value.
+// Self-heal duration on first play: fill in a stored duration that is MISSING.
+// The server only ever fills an empty one (POST /api/duration never changes a
+// stored length), so a video that has one is left alone. The reading is
+// stabilised first (see getStableDuration): a fill is written once, so a
+// transient buffer-span reading must not be the one that lands.
 async function maybeHealDuration(videoData) {
-  const storedDuration = videoData.duration || 0;
-  const firstRead = player.duration();
-
-  if (storedDuration && isFinite(firstRead) && firstRead > 0 && firstRead < storedDuration - 1) {
-    // Would shrink the stored duration — get a stabilized reading before acting.
-    const stable = await getStableDuration();
+  const storedDuration = Number(videoData.duration) || 0;
+  if (storedDuration > 0) {
     player.hasHealedDuration = true;
-    if (stable && isFinite(stable) && stable > 0 && Math.abs(storedDuration - stable) > 1) {
-      healDuration(videoData, stable);
-    }
     return;
   }
-
-  if (isFinite(firstRead) && firstRead > 0) {
-    if (!storedDuration || Math.abs(storedDuration - firstRead) > 1) {
-      healDuration(videoData, firstRead);
-    }
-    player.hasHealedDuration = true;
+  const firstRead = player.duration();
+  // No reading yet: try again on the next play.
+  if (!isFinite(firstRead) || firstRead <= 0) return;
+  player.hasHealedDuration = true;
+  const stable = await getStableDuration();
+  if (stable && isFinite(stable) && stable > 0) {
+    healDuration(videoData, stable);
   }
 }
 

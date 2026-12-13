@@ -354,7 +354,7 @@ CORS is open on every route. `v` is always `owner/permlink`.
 | `GET /api/stream?v=` | Resolves a `v` with no video to a live room: `{ found, live, roomName, api, lk, host, title, thumbnail }`, or `{ found: false, endedStream: true }`. |
 | `GET /api/heatmap?v=` | Aggregate watch coverage buckets for the heatmap. |
 | `POST /api/view` | `{ owner, permlink, type: 'legacy' \| 'embed' }`. Counts a view for a playable video (never for a placeholder). |
-| `POST /api/duration` | `{ owner, permlink, duration }`. Heals a missing or wrong stored duration. |
+| `POST /api/duration` | `{ owner, permlink, duration }`. Fills in a stored duration that is missing; a stored one is never changed. |
 | `POST /api/watch/start` | Opens a server-measured watch session (`owner`, `permlink`, `type`, `duration`, `position`, optional `viewerToken`, `private`). |
 | `POST /api/watch/beat` | Heartbeat for that session. Does not touch the view counter. |
 | `GET /hls?u=<master .m3u8 URL>` (also `/hls/manifest.m3u8`) | Manifest proxy: gateway race, codec fix, playlist rewrite. Fetches only from its own gateways and bucket, and reads only a playlist (starting with `#EXTM3U`) of at most 2 MiB. |

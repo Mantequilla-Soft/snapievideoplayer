@@ -163,17 +163,26 @@ describe('POST /api/duration', () => {
   });
 
   it('finds the asset by its Hive permlink', async () => {
-    await seedEmbed({ permlink: 'asset-d', hive_permlink: 'post-d', duration: 10 });
+    await seedEmbed({ permlink: 'asset-d', hive_permlink: 'post-d', duration: 0 });
     const res = await request(app).post('/api/duration').send({ owner: 'badadib', permlink: 'post-d', duration: 45 });
     expect(res.body).toEqual({ success: true });
     expect((await findEmbed('badadib', 'asset-d')).duration).toBe(45);
   });
 
-  it('refuses to shrink a plausible stored duration', async () => {
+  it.each([6, 6000, 601])('never changes a stored duration (%s proposed)', async (duration) => {
     await seedEmbed({ permlink: 'keep', duration: 600 });
-    const res = await request(app).post('/api/duration').send({ owner: 'badadib', permlink: 'keep', duration: 6 });
+    const res = await request(app).post('/api/duration').send({ owner: 'badadib', permlink: 'keep', duration });
     expect(res.body).toEqual({ success: false });
     expect((await findEmbed('badadib', 'keep')).duration).toBe(600);
+  });
+
+  it('a filled-in length is not taken as known by the watch tracker', async () => {
+    await seedEmbed({ permlink: 'filled', duration: 0 });
+    await request(app).post('/api/duration').send({ owner: 'badadib', permlink: 'filled', duration: 80000 });
+    const start = await request(app).post('/api/watch/start').send({ owner: 'badadib', permlink: 'filled', type: 'embed', duration: 60 });
+    const session = await (await testDb()).collection('view-sessions').findOne({ sid: start.body.sid });
+    expect([session.heatmapDuration, session.durationTrusted]).toEqual([60, false]);
+    expect(await (await testDb()).collection('view-heatmaps').countDocuments()).toBe(0);
   });
 
   it('success false for an unknown video', async () => {
@@ -189,6 +198,8 @@ describe('POST /api/duration', () => {
     ['duration as a string', { owner: 'badadib', permlink: 'p', duration: '5' }],
     ['duration zero', { owner: 'badadib', permlink: 'p', duration: 0 }],
     ['duration negative', { owner: 'badadib', permlink: 'p', duration: -3 }],
+    ['duration of a day or more', { owner: 'badadib', permlink: 'p', duration: 86400 }],
+    ['owner as an object', { owner: { $gt: '' }, permlink: 'p', duration: 5 }],
   ])('400 for %s', async (_label, body) => {
     const res = await request(app).post('/api/duration').send(body);
     expect(res.status).toBe(400);

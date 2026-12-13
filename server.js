@@ -1496,8 +1496,11 @@ app.post('/api/view', async (req, res) => {
 
 /**
  * POST /api/duration
- * Self-healing: update video duration when the player detects it's missing or wrong
- * Body: { owner, permlink, duration }
+ * Self-healing: fill in the duration of an embed video that has NONE yet, from the
+ * player's reading. A stored duration is never changed here (see
+ * db.updateEmbedDuration): the request is unauthenticated, and the stored length is
+ * what feeds, cards and the watch tracker rely on.
+ * Body: { owner, permlink, duration } → { success } (true when one was filled in)
  */
 app.post('/api/duration', async (req, res) => {
   try {
@@ -1507,7 +1510,7 @@ app.post('/api/duration', async (req, res) => {
       v.trim().length > 0 &&
       /^[a-z0-9._-]+$/i.test(v);
 
-    if (!isValidId(owner) || !isValidId(permlink) || !Number.isFinite(duration) || duration <= 0) {
+    if (!isValidId(owner) || !isValidId(permlink) || !Number.isFinite(duration) || duration <= 0 || duration >= 86400) {
       return res.status(400).json({ error: 'Missing or invalid fields' });
     }
 
