@@ -968,10 +968,31 @@ function storagePlan(video, ipfsUrl) {
   return { urls: { primary: zone, fallback1: zone, fallback2: zone, fallback3: zone }, s3: true };
 }
 
+// A video an admin banned in Mongo (`banned: true` on its `videos` or `embed-video`
+// doc) must not play anywhere: not on 3speak.tv, not in an embed on another site,
+// not in the mobile app. Every route resolves its source through the two
+// getVideoUrlsFor*Status functions below, so they serve the deleted-video notice
+// for it, whatever its status says.
+function isBannedVideo(video) {
+  return video?.banned === true;
+}
+
+function bannedNotice(video) {
+  const placeholderUrl = getPlaceholderVideo(PLACEHOLDER_TYPE.DELETED);
+  if (!placeholderUrl) {
+    return { error: 'Placeholder configuration error', status: video.status };
+  }
+  return {
+    urls: createPlaceholderUrls(placeholderUrl),
+    isPlaceholder: true
+  };
+}
+
 /**
  * Determine video URLs based on status for legacy collection (videos)
  */
 function getVideoUrlsForLegacyStatus(video) {
+  if (isBannedVideo(video)) return bannedNotice(video);
   const status = video.status?.toLowerCase() || '';
   
   // Deleted videos - serve deletion notice
@@ -1029,6 +1050,7 @@ function getVideoUrlsForLegacyStatus(video) {
  * Determine video URLs based on status for embed collection (embed-video)
  */
 function getVideoUrlsForEmbedStatus(video) {
+  if (isBannedVideo(video)) return bannedNotice(video);
   const status = video.status?.toLowerCase() || '';
 
   // An expired story says so, unless it was deleted outright (that notice wins).
@@ -1442,8 +1464,9 @@ app.post('/api/view', async (req, res) => {
     ].includes(status);
     
     // Only increment views for ready/published videos, not placeholders. An expired
-    // story plays the expiry clip, so it is a placeholder too.
-    if (isReadyStatus && !isExpiredStory(video)) {
+    // story plays the expiry clip and a banned video the deleted notice, so both are
+    // placeholders too.
+    if (isReadyStatus && !isExpiredStory(video) && !isBannedVideo(video)) {
       if (type === 'legacy') {
         success = await db.incrementLegacyViews(owner, permlink);
       } else {

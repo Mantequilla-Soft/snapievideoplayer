@@ -191,6 +191,32 @@ describe('GET /api/watch: legacy placeholders', () => {
   });
 });
 
+describe('GET /api/watch: banned video', () => {
+  const DELETED = viaHls('https://gw.test/ipfs/QmDeleted/manifest.m3u8');
+
+  it('a legacy video an admin banned plays the deleted notice', async () => {
+    await seedLegacy({ permlink: 'banned-legacy', banned: true });
+    const res = await request(app).get('/api/watch?v=badadib/banned-legacy');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ isPlaceholder: true, videoUrl: DELETED });
+    expect(JSON.stringify(res.body)).not.toContain(CID);
+  });
+
+  it('a banned legacy video gives the mobile app the notice, not the video', async () => {
+    await seedLegacy({ permlink: 'banned-legacy-info', banned: true });
+    const res = await request(app).get('/api/watch?v=badadib/banned-legacy-info&info=true');
+    expect(JSON.stringify(res.body)).not.toContain(CID);
+  });
+
+  it('a banned embed reached through the /api/watch fallback plays the notice', async () => {
+    await seedEmbed({ permlink: 'banned-embed', banned: true });
+    const res = await request(app).get('/api/watch?v=badadib/banned-embed');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ isPlaceholder: true, videoUrl: DELETED });
+    expect(JSON.stringify(res.body)).not.toContain(CID);
+  });
+});
+
 describe('GET /api/watch: mobile info response (info=true)', () => {
   it('legacy: cid on the .m3u8 /hls route, CDN thumbnail, views', async () => {
     await seedLegacy({ permlink: 'info-legacy' });

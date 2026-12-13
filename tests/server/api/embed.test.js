@@ -187,6 +187,38 @@ describe('GET /api/embed: not yet playable', () => {
   });
 });
 
+describe('GET /api/embed: banned video', () => {
+  const DELETED = viaHls('https://gw.test/ipfs/QmDeleted/manifest.m3u8');
+
+  it('a published video an admin banned plays the deleted notice, never cached', async () => {
+    await seedEmbed({ permlink: 'banned-1', banned: true });
+    const res = await request(app).get('/api/embed?v=badadib/banned-1');
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toMatchObject({ isPlaceholder: true, videoUrl: DELETED, videoUrlFallback3: DELETED });
+    expect(JSON.stringify(res.body)).not.toContain(CID);
+  });
+
+  it('the ban wins over an expired story too', async () => {
+    await seedEmbed({ permlink: 'banned-story', banned: true, story: true, story_expires_at: new Date(Date.now() - 5000) });
+    const res = await request(app).get('/api/embed?v=badadib/banned-story');
+    expect(res.body).toMatchObject({ isPlaceholder: true, videoUrl: DELETED });
+  });
+
+  it('the mobile info response hands out the notice, not the video', async () => {
+    await seedEmbed({ permlink: 'banned-info', banned: true });
+    const res = await request(app).get('/api/embed?v=badadib/banned-info&info=true');
+    expect(JSON.stringify(res.body)).not.toContain(CID);
+  });
+
+  it('banned: false still plays', async () => {
+    await seedEmbed({ permlink: 'not-banned', banned: false });
+    const res = await request(app).get('/api/embed?v=badadib/not-banned');
+    expect(res.body.isPlaceholder).toBe(false);
+    expect(JSON.stringify(res.body)).toContain(CID);
+  });
+});
+
 describe('GET /api/embed: 24h stories', () => {
   it('a live story reports its expiry and is cached no longer than it lives', async () => {
     const at = new Date(Date.now() + 120_500);
