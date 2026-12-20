@@ -164,10 +164,10 @@ describe('/api/playlist', () => {
       { thumbnail: 'https://img.test/list.jpg' });
     const res = await request(app).get('/api/playlist?v=badadib/bbbbbbbb-0011');
     expect(res.body.items).toEqual([
-      { v: 'badadib/an-episode', kind: 'audio', audio: 'aud5abcd', title: 'Episode one', thumbnail: 'https://img.test/cover.jpg', duration: 100 },
+      { v: 'badadib/an-episode', kind: 'audio', audio: 'aud5abcd', title: 'Episode one', thumbnail: 'https://img.test/cover.jpg', duration: 100, ownerPro: false },
       expect.objectContaining({ v: 'badadib/a-video' }),
       // A reply has no title of its own: the upload's. No cover: the playlist's.
-      { v: 'badadib/a-reply-track', kind: 'audio', audio: 'aud6abcd', title: 'Track two', thumbnail: 'https://img.test/list.jpg', duration: 61 },
+      { v: 'badadib/a-reply-track', kind: 'audio', audio: 'aud6abcd', title: 'Track two', thumbnail: 'https://img.test/list.jpg', duration: 61, ownerPro: false },
     ]);
     // Titles of videos and audio in the one Hive batch.
     const hive = fetchMock.mock.calls.filter(([u]) => u === 'https://hive.test');

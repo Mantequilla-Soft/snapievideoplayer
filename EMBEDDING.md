@@ -65,6 +65,15 @@ of that owner and opens the 3Speak audio player (audio.3speak.tv) in its place, 
 frontend that already embeds 3Speak video links shows audio with no change. Video
 playlists are not covered.
 
+## 3Speak Pro: no 3Speak logo
+
+Only videos whose owner is a 3Speak Pro member play without the 3Speak logo, in any
+embed and on the player page, so Pro creators can put their videos on their own sites
+unbranded. There is nothing to configure: the player checks the owner's Pro status
+itself (the API's `ownerPro` field) and the logo returns within about ten minutes of a
+membership ending. Ads, controls and notices stay as they are, and every other video
+keeps the logo.
+
 ## Parameters
 
 - `v` - **Required**: Video identifier in format `owner/permlink`
