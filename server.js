@@ -11,6 +11,7 @@ const shareViews = require('./shareViews');
 const retention = require('./retention');
 const { audioEmbedFields } = require('./audioEmbed');
 const { videoPlaylist } = require('./videoPlaylist');
+const { ownerIsPro, proOwners } = require('./proOwner');
 const { clientIp, isTrustedProxy } = require('./clientIp');
 
 const app = express();
@@ -1108,6 +1109,17 @@ function getVideoUrlsForEmbedStatus(video) {
 // ============================================================================
 
 /**
+ * 3Speak Pro perk (proOwner.js): whether the video's owner is a Pro member, whose
+ * videos play without the 3Speak logo. The requested owner IS the video's owner:
+ * every lookup in db.js matches it (a broken-owner asset through its hive_author).
+ * Started alongside the video lookups so it costs no extra round trip; resolves
+ * false on any doubt and never rejects.
+ */
+function ownerProLookup(owner) {
+  return ownerIsPro(db.getDb(), owner);
+}
+
+/**
  * GET /api/watch?v=owner/permlink&info=true
  * or GET /api/watch?v=owner/permlink
  * Returns legacy video metadata from videos collection
@@ -1129,6 +1141,7 @@ app.get('/api/watch', async (req, res) => {
     // the doc points at; when it is not (an asset permlink), it is one cached miss.
     const startedAt = Date.now();
     const earlyTimeline = isInfoRequest ? null : postTimeline(owner, permlink);
+    const proLookup = isInfoRequest ? null : ownerProLookup(owner);
     
     // Find video in legacy collection first, then fall back to embed collection
     const legacyVideo = await db.findLegacyVideo(owner, permlink);
@@ -1176,10 +1189,13 @@ app.get('/api/watch', async (req, res) => {
     // Chapters + link toasters from the Hive post. Bounded wait — see timelineFields.
     // Not on a placeholder: those play a stand-in clip, not the creator's video.
     const tlRef = timelinePostRef(video, isEmbed, owner, permlink);
-    const tl = await timelineFields(
-      result.isPlaceholder ? null : sameTimeline(tlRef, owner, permlink, earlyTimeline),
-      tlRef.author, tlRef.permlink, startedAt
-    );
+    const [tl, ownerPro] = await Promise.all([
+      timelineFields(
+        result.isPlaceholder ? null : sameTimeline(tlRef, owner, permlink, earlyTimeline),
+        tlRef.author, tlRef.permlink, startedAt
+      ),
+      proLookup,
+    ]);
 
     if (isEmbed) {
       const thumbnail = isExpiredStory(video)
@@ -1199,6 +1215,8 @@ app.get('/api/watch', async (req, res) => {
         // Says why the notice plays, so 3speak.tv can show "not available" instead.
         ...(result.banned ? { banned: true } : {}),
         strict: play.strict, // from the assigned source only (strictPlayback)
+        // 3Speak Pro owner: the player shows no 3Speak logo (proOwner.js).
+        ownerPro,
         videoUrl: proxiedManifest(result.urls.primary, 'hls', play),
         // /hls races every gateway internally, so the player needs no separate fallback
         // chain. Equal fallbacks make the SDK drop them (it skips any === videoUrl) and
@@ -1230,6 +1248,8 @@ app.get('/api/watch', async (req, res) => {
         // Says why the notice plays, so 3speak.tv can show "not available" instead.
         ...(result.banned ? { banned: true } : {}),
         strict: play.strict, // from the assigned source only (strictPlayback)
+        // 3Speak Pro owner: the player shows no 3Speak logo (proOwner.js).
+        ownerPro,
         thumbnail: video.thumbnail
           ? transformIPFSUrl(video.thumbnail)
           : `${process.env.IPFS_GATEWAY}/${process.env.DEFAULT_THUMBNAIL_CID}`,
@@ -1274,6 +1294,7 @@ app.get('/api/embed', async (req, res) => {
     // Alongside the Mongo lookup, as in /api/watch.
     const startedAt = Date.now();
     const earlyTimeline = isInfoRequest ? null : postTimeline(owner, permlink);
+    const proLookup = isInfoRequest ? null : ownerProLookup(owner);
     
     // Find video in embed collection
     const video = await db.findEmbedVideo(owner, permlink);
@@ -1328,10 +1349,13 @@ app.get('/api/embed', async (req, res) => {
     // a response cached while the lookup was still pending only sends the player to
     // /api/timeline for it.
     const tlRef = timelinePostRef(video, true, owner, permlink);
-    const tl = await timelineFields(
-      result.isPlaceholder ? null : sameTimeline(tlRef, owner, permlink, earlyTimeline),
-      tlRef.author, tlRef.permlink, startedAt
-    );
+    const [tl, ownerPro] = await Promise.all([
+      timelineFields(
+        result.isPlaceholder ? null : sameTimeline(tlRef, owner, permlink, earlyTimeline),
+        tlRef.author, tlRef.permlink, startedAt
+      ),
+      proLookup,
+    ]);
 
     // A live story must not be cached past its expiry, or the embed keeps playing it.
     const storyLeft = storyExpiresAt(video) ? Math.floor((storyExpiresAt(video) - Date.now()) / 1000) : null;
@@ -1351,6 +1375,8 @@ app.get('/api/embed', async (req, res) => {
       // Says why the notice plays, so 3speak.tv can show "not available" instead.
       ...(result.banned ? { banned: true } : {}),
       strict: play.strict, // from the assigned source only (strictPlayback)
+      // 3Speak Pro owner: the player shows no 3Speak logo (proOwner.js).
+      ownerPro,
       videoUrl: proxiedManifest(result.urls.primary, 'hls', play),
       // /hls races every gateway internally, so equal fallbacks make the SDK drop its
       // separate chain and fire its fatal error promptly — see the /api/watch blocks.
@@ -1388,6 +1414,22 @@ function playlistItemPlayable(video, isEmbed) {
 }
 
 /**
+ * An audio item of a playlist plays in this player too (src/playlistAudio.js), with no
+ * /api/watch of its own, so it carries its owner's Pro status here: `ownerPro`, as on
+ * a video (proOwner.js). One query for all of them; false on any doubt.
+ */
+async function withAudioOwnerPro(list) {
+  const audioOwner = (item) => String(item.v || '').split('/')[0].toLowerCase();
+  const audio = list.items.filter((item) => item.kind === 'audio');
+  if (!audio.length) return list;
+  const pro = await proOwners(db.getDb(), audio.map(audioOwner));
+  return {
+    ...list,
+    items: list.items.map((item) => (item.kind === 'audio' ? { ...item, ownerPro: pro.has(audioOwner(item)) } : item)),
+  };
+}
+
+/**
  * GET /api/playlist?v=owner/<playlist id>
  * The videos of a public playlist, in order, for the player's playlist mode
  * (src/playlist.js): { id, owner, name, items: [{ v, title, thumbnail, duration }] }.
@@ -1405,7 +1447,7 @@ app.get('/api/playlist', async (req, res) => {
       return res.status(404).json({ error: 'Playlist not found' });
     }
     res.set('Cache-Control', 'public, max-age=300');
-    res.json(list);
+    res.json(await withAudioOwnerPro(list));
   } catch (error) {
     console.error('Error fetching playlist:', error);
     res.status(500).json({ error: 'Internal server error' });

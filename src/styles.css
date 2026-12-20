@@ -102,6 +102,13 @@ h3 {
   right: 10px;
 }
 
+/* 3Speak Pro owner (main.js applyOwnerBranding): the video plays without the 3Speak
+   logo. !important so no inline style brings a mark back. */
+body.owner-pro .player-logo,
+body.owner-pro .header-logo {
+  display: none !important;
+}
+
 .video-js {
   font-size: 12px;
 }
@@ -1742,6 +1749,13 @@ body.is-resolving .player-wrapper {
 }
 
 body.is-resolving #snapie-player {
+  visibility: hidden;
+}
+
+/* The logos too, until the server has said whose video it is: a 3Speak Pro owner's
+   plays without them (main.js applyOwnerBranding), so they must not show first. */
+body.is-resolving .player-logo,
+body.is-resolving .header-logo {
   visibility: hidden;
 }
 

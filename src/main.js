@@ -161,6 +161,26 @@ function debugLog(...args) {
   }
 }
 
+/* 3Speak Pro perk: a Pro creator's video plays without the 3Speak logo, so they can
+ * embed it on their own site unbranded. The server says so per video (`ownerPro` on
+ * /api/watch, /api/embed and a playlist's audio items, server proOwner.js); there is
+ * nothing to configure. Only the 3Speak brand marks go: the corner logo(s), the page
+ * header logo, and the logo on a notice card (renderCenteredOverlay). Ads and their
+ * labels, controls, the tip button, the creator's links and every notice stay.
+ *
+ * Hidden three ways, so nothing brings a mark back: the `owner-pro` body class (CSS
+ * display:none !important), the `hidden` attribute, and handleLogoVisibility, which
+ * leaves the marks alone while it is set. Per video: a playlist that moves on to
+ * another creator's video shows the logo again. */
+const BRAND_MARKS = '.player-logo, .header-logo';
+let ownerPro = false;
+
+function applyOwnerBranding(pro) {
+  ownerPro = pro === true;
+  document.body.classList.toggle('owner-pro', ownerPro);
+  document.querySelectorAll(BRAND_MARKS).forEach((el) => { el.hidden = ownerPro; });
+}
+
 function initializePlayer() {
   const isFixedLayout = document.body.classList.contains('layout-mobile') ||
                         document.body.classList.contains('layout-square') ||
@@ -333,6 +353,8 @@ function initializePlayer() {
   const logoBottomRight = document.getElementById('logo-bottom-right');
   
   function handleLogoVisibility() {
+    // A Pro owner's video shows no logo at all (applyOwnerBranding): never fade one in.
+    if (ownerPro) return;
     const isPlaying = !player.paused();
     const isUserActive = player.userActive();
     
@@ -1486,6 +1508,7 @@ let audioItem = null;
 // bookkeeping (view, watch session, sponsor break, heatmap, tip): playlistAudio.js
 // counts the listen the way the audio player does.
 async function loadPlaylistAudio(item, list, api) {
+  applyOwnerBranding(item.ownerPro); // before the import, so the logo never shows first
   const audio = await import('./playlistAudio.js');
   watchBeat(true);
   player.watch = null;
@@ -2882,6 +2905,7 @@ async function loadVideoFromData(videoData) {
   }
 
   currentVideoData = videoData;
+  applyOwnerBranding(videoData.ownerPro);
   setTipVideo(player, videoData);
   player.hasIncrementedView = false;
   player.hasHealedDuration = false;
@@ -3319,15 +3343,17 @@ function renderCenteredOverlay(message, stateLabel, subText) {
     color: '#e6e6e6', background: '#000',
   });
 
-  // 3Speak logo, kept top-left.
-  const logo = document.createElement('img');
-  logo.src = '/assets/legacyLogo3Speaksmall.png';
-  logo.alt = '3Speak';
-  Object.assign(logo.style, {
-    position: 'absolute', top: '12px', left: '12px',
-    width: '25px', height: 'auto', opacity: '0.85', pointerEvents: 'none',
-  });
-  box.appendChild(logo);
+  // 3Speak logo, kept top-left. Not on a Pro owner's video (applyOwnerBranding).
+  if (!ownerPro) {
+    const logo = document.createElement('img');
+    logo.src = '/assets/legacyLogo3Speaksmall.png';
+    logo.alt = '3Speak';
+    Object.assign(logo.style, {
+      position: 'absolute', top: '12px', left: '12px',
+      width: '25px', height: 'auto', opacity: '0.85', pointerEvents: 'none',
+    });
+    box.appendChild(logo);
+  }
 
   const text = document.createElement('span');
   Object.assign(text.style, { fontSize: '16px', fontWeight: '600' });
@@ -3607,6 +3633,10 @@ document.addEventListener('DOMContentLoaded', async function() {
     showError(videoError?.message || 'Video not found', video);
     return;
   }
+
+  // A Pro owner's video: the logo goes BEFORE the page stops resolving (the marks
+  // are kept invisible until then, styles.css), so it never shows for a moment.
+  applyOwnerBranding(firstAudio ? playlist.items[playlist.index].ownerPro : videoData.ownerPro);
 
   //    NOW initialize Video.js (it can detect layout classes correctly) and
   //    wire captions / TV mode.

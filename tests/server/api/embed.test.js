@@ -77,6 +77,7 @@ describe('GET /api/embed: published video', () => {
       status: 'published',
       isPlaceholder: false,
       strict: false,
+      ownerPro: false,
       videoUrl: viaHls(MASTER),
       videoUrlFallback1: viaHls(MASTER),
       videoUrlFallback2: viaHls(MASTER),
@@ -233,6 +234,7 @@ describe('GET /api/embed: 24h stories', () => {
     expect(res.body).toMatchObject({
       isPlaceholder: false,
       strict: false,
+      ownerPro: false,
       videoUrl: viaHls(MASTER),
       story: true,
       storyExpiresAt: at.toISOString(),
