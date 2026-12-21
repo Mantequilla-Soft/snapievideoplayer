@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { stubFetch, jsonResponse } from './_helpers/fetchStub.js';
 import { setRect } from './_helpers/fakePlayer.js';
 
@@ -119,7 +119,7 @@ describe('initLiveSession: setup', () => {
     expect(net.calls[0].url).toBe(`${API}/rooms/r`);
     expect(q('.live-watermark')).not.toBeNull();
     expect(document.getElementById('logo-top-left').style.display).toBe('none');
-    expect(lk.preroll).toHaveBeenCalledWith({ wrapper, video, host: 'badadib', room: 'r' });
+    expect(lk.preroll).toHaveBeenCalledWith({ wrapper, video, host: 'badadib', room: 'r', muted: false });
   });
 
   it('draws no watermark unless the room is both headless and marked', async () => {
@@ -319,6 +319,154 @@ describe('the stream', () => {
   it('respects ?mute=1 by showing the audio button from the start', async () => {
     await connected({ muted: true });
     expect(unmute().style.display).toBe('block');
+  });
+
+  // LiveKit's attach() sets `muted = false` on the element it is handed.
+  const livekitAudio = () => ({ kind: 'audio', attach: vi.fn((el) => { el.muted = false; }), detach: vi.fn() });
+
+  it('keeps the sound of a ?mute=1 embed off, also after LiveKit attaches the audio', async () => {
+    const r = await connected({ muted: true });
+    expect(audioSink().muted).toBe(true);
+    r.emit('trackSubscribed', livekitAudio(), {}, participant('badadib'));
+    expect(audioSink().muted).toBe(true);
+    // The browser letting audio play does not take the button away either.
+    r.emit('audioPlaybackChanged');
+    expect(unmute().style.display).toBe('block');
+  });
+
+  it('puts the mute back when LiveKit unmutes the element by itself (startAudio, an iOS tab coming back)', async () => {
+    const r = await connected({ muted: true });
+    r.emit('trackSubscribed', livekitAudio(), {}, participant('badadib'));
+    audioSink().muted = false;
+    audioSink().dispatchEvent(new Event('volumechange'));
+    expect(audioSink().muted).toBe(true);
+  });
+
+  it('turns the sound of a ?mute=1 embed on with a tap', async () => {
+    const r = await connected({ muted: true });
+    r.emit('trackSubscribed', livekitAudio(), {}, participant('badadib'));
+    unmute().click();
+    await vi.waitFor(() => expect(unmute().style.display).toBe('none'));
+    expect(audioSink().muted).toBe(false);
+    expect(r.startAudio).toHaveBeenCalled();
+    // A later attach (the host republishing) keeps it on.
+    r.emit('trackSubscribed', livekitAudio(), {}, participant('badadib'));
+    expect(audioSink().muted).toBe(false);
+  });
+
+  it('plays with sound without ?mute=1', async () => {
+    const r = await connected();
+    r.emit('trackSubscribed', livekitAudio(), {}, participant('badadib'));
+    expect(audioSink().muted).toBe(false);
+    expect(unmute().style.display).toBe('none');
+  });
+});
+
+describe('sound and the page around the embed', () => {
+  const send = (data) => window.dispatchEvent(new MessageEvent('message', { data }));
+  let parentPost;
+
+  beforeEach(() => {
+    parentPost = vi.fn();
+    vi.spyOn(window, 'parent', 'get').mockReturnValue({ postMessage: parentPost });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  async function connected(opts = {}) {
+    hangouts();
+    await initLiveSession({ roomName: 'r', host: 'badadib', watermark: false, ...opts });
+    return room();
+  }
+
+  it('mutes, unmutes and toggles on the same messages as the video player', async () => {
+    const r = await connected();
+    send({ type: 'mute' });
+    await vi.waitFor(() => expect(audioSink().muted).toBe(true));
+    expect(unmute().style.display).toBe('block');
+    send({ type: 'unmute' });
+    await vi.waitFor(() => expect(audioSink().muted).toBe(false));
+    expect(r.startAudio).toHaveBeenCalled();
+    expect(unmute().style.display).toBe('none');
+    send({ command: 'toggleMute' });
+    await vi.waitFor(() => expect(audioSink().muted).toBe(true));
+    send({ action: 'toggleMute' });
+    await vi.waitFor(() => expect(audioSink().muted).toBe(false));
+  });
+
+  it('unmutes a ?mute=1 embed on an unmute message', async () => {
+    await connected({ muted: true });
+    send({ type: 'unmute' });
+    await vi.waitFor(() => expect(audioSink().muted).toBe(false));
+    expect(unmute().style.display).toBe('none');
+  });
+
+  it('tells the page when the sound goes on or off, and answers getState', async () => {
+    await connected({ muted: true });
+    send({ type: 'unmute' });
+    await vi.waitFor(() => expect(parentPost).toHaveBeenCalledWith({ type: '3speak-volumechange', muted: false, volume: 1 }, '*'));
+    send({ type: 'getState' });
+    expect(parentPost).toHaveBeenCalledWith(expect.objectContaining({ type: '3speak-state', live: true, muted: false }), '*');
+  });
+
+  it('ignores messages that are not commands', async () => {
+    await connected({ muted: true });
+    send('mute');
+    send(null);
+    send({ type: 'play' });
+    await Promise.resolve();
+    expect(audioSink().muted).toBe(true);
+  });
+});
+
+describe('sound and the pre-roll', () => {
+  const send = (data) => window.dispatchEvent(new MessageEvent('message', { data }));
+
+  it('hands ?mute=1 to the spot', async () => {
+    hangouts();
+    await initLiveSession({ roomName: 'r', host: 'badadib', watermark: false, muted: true });
+    expect(lk.preroll).toHaveBeenCalledWith(expect.objectContaining({ muted: true }));
+  });
+
+  it('keeps the stream sound on when the viewer turned the spot\'s sound on', async () => {
+    hangouts();
+    lk.preroll.mockResolvedValue({ soundOn: true });
+    await initLiveSession({ roomName: 'r', host: 'badadib', watermark: false, muted: true });
+    expect(audioSink().muted).toBe(false);
+    expect(unmute().style.display).toBe('none');
+  });
+
+  it('a mute message during the spot mutes the spot, without the stream\'s audio button over it', async () => {
+    hangouts();
+    let during;
+    lk.preroll.mockImplementation(async () => {
+      video.muted = false; // the spot is playing with sound
+      send({ type: 'mute' });
+      await Promise.resolve();
+      during = { muted: video.muted, button: unmute().style.display };
+      return { soundOn: false };
+    });
+    await initLiveSession({ roomName: 'r', host: 'badadib', watermark: false });
+    expect(during).toEqual({ muted: true, button: 'none' });
+    expect(audioSink().muted).toBe(true);
+    expect(unmute().style.display).toBe('block');
+  });
+
+  it('an unmute message during the spot unmutes it, and a browser refusing to play leaves it be', async () => {
+    hangouts();
+    let during;
+    lk.preroll.mockImplementation(async () => {
+      video.muted = true; // the spot started muted (mute=1)
+      const play = vi.spyOn(video, 'play').mockRejectedValue(new Error('NotAllowedError'));
+      send({ type: 'unmute' });
+      await Promise.resolve();
+      await Promise.resolve();
+      during = { muted: video.muted, played: play.mock.calls.length, button: unmute().style.display };
+      play.mockRestore();
+      return { soundOn: false };
+    });
+    await initLiveSession({ roomName: 'r', host: 'badadib', watermark: false, muted: true });
+    expect(during).toEqual({ muted: false, played: 1, button: 'none' });
+    expect(audioSink().muted).toBe(false);
   });
 });
 

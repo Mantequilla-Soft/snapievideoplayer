@@ -69,11 +69,15 @@ async function askForPreroll({ host, room }) {
  * Play a pre-roll for this stream if the checker has one. Resolves when the
  * stream may start (always: after the spot, a skip, or any failure), and
  * leaves `video` as it found it: muted, no source.
+ *
+ * `muted` (the embed's `?mute=1`): the spot starts muted, with its sound
+ * button. Resolves to `{ soundOn }`: whether the viewer turned the spot's
+ * sound on, so the stream after it can follow.
  */
-export async function playLivePreroll({ wrapper, video, host, room }) {
-  if (!wrapper || !video || !host || !room) return;
+export async function playLivePreroll({ wrapper, video, host, room, muted = false }) {
+  if (!wrapper || !video || !host || !room) return { soundOn: false };
   const ad = await askForPreroll({ host, room });
-  if (!ad) return;
+  if (!ad) return { soundOn: false };
 
   const total = Number(ad.durationSeconds) || 0;
   const skipAfter = typeof ad.skipAfterSeconds === 'number' ? ad.skipAfterSeconds : null;
@@ -135,6 +139,7 @@ export async function playLivePreroll({ wrapper, video, host, room }) {
   let played = 0;
   let reported = 0;
   let remembered = false;
+  let soundOn = false;
   const report = () => {
     const secs = Math.round(played * 100) / 100;
     if (secs <= reported) return;
@@ -213,6 +218,7 @@ export async function playLivePreroll({ wrapper, video, host, room }) {
       e.preventDefault();
       e.stopPropagation();
       video.muted = false;
+      soundOn = true;
       video.play().catch(() => { /* still playing muted */ });
       sound.style.display = 'none';
     });
@@ -230,19 +236,24 @@ export async function playLivePreroll({ wrapper, video, host, room }) {
       if (Date.now() - lastProgress > STALL_MS) finish('failed');
     }, 1000);
 
-    // With sound when the browser lets us, else muted with a button, else not at all.
+    // With sound when the browser lets us, else muted with a button, else not
+    // at all. A muted embed goes straight to muted with the button.
+    const startMuted = async () => {
+      try {
+        video.muted = true;
+        await video.play();
+        sound.style.display = 'inline-flex';
+      } catch {
+        finish('failed');
+      }
+    };
     const start = async () => {
+      if (muted) { await startMuted(); return; }
       try {
         video.muted = false;
         await video.play();
       } catch {
-        try {
-          video.muted = true;
-          await video.play();
-          sound.style.display = 'inline-flex';
-        } catch {
-          finish('failed');
-        }
+        await startMuted();
       }
     };
 
@@ -260,4 +271,5 @@ export async function playLivePreroll({ wrapper, video, host, room }) {
       finish('failed');
     }
   });
+  return { soundOn };
 }
