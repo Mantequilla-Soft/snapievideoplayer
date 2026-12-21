@@ -43,9 +43,9 @@ const beats = (net) => net.to('/w').map((c) => c.body.seconds);
 const tick = (t) => { clock = t; video.dispatchEvent(new Event('timeupdate')); };
 
 /** Start a pre-roll and wait until hls.js has been handed the playlist. */
-async function start(ad = AD) {
+async function start(ad = AD, opts = {}) {
   const net = checker(ad);
-  const done = playLivePreroll({ wrapper, video, host: 'badadib', room: 'badadib-room' });
+  const done = playLivePreroll({ wrapper, video, host: 'badadib', room: 'badadib-room', ...opts });
   await vi.waitFor(() => { if (!FakeHls.instances.length) throw new Error('not yet'); }, { interval: 1 });
   const hls = FakeHls.instances[0];
   return { net, done, hls };
@@ -110,7 +110,7 @@ describe('asking for a pre-roll', () => {
     }));
     const done = playLivePreroll({ wrapper, video, host: 'badadib', room: 'r' });
     await vi.advanceTimersByTimeAsync(3000);
-    await expect(done).resolves.toBeUndefined();
+    await expect(done).resolves.toEqual({ soundOn: false });
     expect(FakeHls.instances).toHaveLength(0);
   });
 });
@@ -170,7 +170,28 @@ describe('playing the pre-roll', () => {
     expect(video.play).toHaveBeenCalledTimes(3);
     expect(soundBtn().style.display).toBe('none');
     video.dispatchEvent(new Event('ended'));
-    await done;
+    await expect(done).resolves.toEqual({ soundOn: true });
+  });
+
+  it('a muted embed starts the spot muted, without trying sound first', async () => {
+    const { hls, done } = await start(AD, { muted: true });
+    hls.emit(FakeHls.Events.MANIFEST_PARSED);
+    await flush(10);
+    expect(video.play).toHaveBeenCalledTimes(1);
+    expect(video.muted).toBe(true);
+    expect(soundBtn().style.display).toBe('inline-flex');
+    video.dispatchEvent(new Event('ended'));
+    await expect(done).resolves.toEqual({ soundOn: false });
+  });
+
+  it('says when the viewer of a muted embed turned the sound on', async () => {
+    const { hls, done } = await start(AD, { muted: true });
+    hls.emit(FakeHls.Events.MANIFEST_PARSED);
+    await flush(10);
+    soundBtn().click();
+    expect(video.muted).toBe(false);
+    video.dispatchEvent(new Event('ended'));
+    await expect(done).resolves.toEqual({ soundOn: true });
   });
 
   it('the sound button keeps playing muted if unmuting is refused', async () => {
@@ -269,7 +290,7 @@ describe('the countdown and the Skip button', () => {
     stubFetch(() => new Error('offline'));
     tick(1);
     skipBtn().click();
-    await expect(done).resolves.toBeUndefined();
+    await expect(done).resolves.toEqual({ soundOn: false });
   });
 });
 
@@ -321,7 +342,7 @@ describe('reporting seconds watched', () => {
     tick(2.5);
     await flush();
     video.dispatchEvent(new Event('ended'));
-    await expect(done).resolves.toBeUndefined();
+    await expect(done).resolves.toEqual({ soundOn: false });
   });
 });
 
@@ -365,7 +386,7 @@ describe('ending the pre-roll', () => {
     video.pause.mockImplementation(() => { throw new Error('gone'); });
     video.load = () => { throw new Error('gone'); };
     video.dispatchEvent(new Event('error'));
-    await expect(done).resolves.toBeUndefined();
+    await expect(done).resolves.toEqual({ soundOn: false });
   });
 });
 

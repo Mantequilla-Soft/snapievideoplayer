@@ -169,6 +169,16 @@ export async function initLiveSession({ roomName, apiBase, lkUrl, host = null, w
   audioSink.autoplay = true;
   wrapper.appendChild(audioSink);
 
+  // Whether the viewer (or the page around the embed, with `?mute=1` or a
+  // `mute` message) wants the sound off. Held here, not read off the element:
+  // LiveKit sets `muted = false` on the sink by itself, in attach() every time
+  // audio lands and in startAudio() (which it also runs when an iOS tab comes
+  // back into view). Whenever that happens, the viewer's choice goes back.
+  let wantMuted = !!muted;
+  audioSink.addEventListener('volumechange', () => {
+    if (audioSink.muted !== wantMuted) audioSink.muted = wantMuted;
+  });
+
   // --- overlay chrome (LIVE badge, viewer count, states) -----------------
 
   const badge = el('div', 'live-badge', {
@@ -215,6 +225,52 @@ export async function initLiveSession({ roomName, apiBase, lkUrl, host = null, w
   wrapper.appendChild(placeholder);
   wrapper.appendChild(unmute);
   addFullscreenButton(wrapper, video);
+
+  // --- sound: on or off --------------------------------------------------
+  // The LiveKit room, once made (below), and whether the pre-roll spot is on
+  // the <video> right now (its sound is the <video>'s, not the sink's).
+  let room = null;
+  let spotPlaying = false;
+
+  // The audio button: shown while the sound is off on purpose, or while the
+  // browser holds it back until a tap. Not over the spot, which has its own.
+  const syncUnmute = () => {
+    if (spotPlaying) return;
+    unmute.style.display = wantMuted || (room && !room.canPlaybackAudio) ? 'block' : 'none';
+  };
+  // Tell the page around the embed, as the video player does
+  // ('3speak-volumechange'), so its own mute button shows the right state.
+  const postVolume = () => {
+    if (window.parent === window) return;
+    window.parent.postMessage({ type: '3speak-volumechange', muted: wantMuted, volume: 1 }, '*');
+  };
+  const setMuted = async (on) => {
+    const changed = wantMuted !== on;
+    wantMuted = on;
+    audioSink.muted = on;
+    if (spotPlaying) {
+      video.muted = on;
+      if (!on) video.play().catch(() => { /* the spot's own sound button stays */ });
+    } else if (!on && room) {
+      try { await room.startAudio(); } catch { /* the button stays for a tap */ }
+    }
+    syncUnmute();
+    if (changed) postVolume();
+  };
+
+  // The page around the embed mutes and unmutes with the same messages the
+  // video player takes (main.js), and can ask for the state.
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+    const command = data.type || data.action || data.command;
+    if (command === 'mute') setMuted(true);
+    else if (command === 'unmute') setMuted(false);
+    else if (command === 'toggleMute') setMuted(!wantMuted);
+    else if ((command === 'getState' || command === 'get-state') && window.parent !== window) {
+      window.parent.postMessage({ type: '3speak-state', live: true, paused: false, muted: wantMuted, intendedMuted: wantMuted, volume: 1 }, '*');
+    }
+  });
 
   let live = false;
   const setLive = (on) => {
@@ -282,14 +338,19 @@ export async function initLiveSession({ roomName, apiBase, lkUrl, host = null, w
     const shown = chrome.map((node) => node.style.display);
     chrome.forEach((node) => { node.style.display = 'none'; });
     try {
-      await playLivePreroll({ wrapper, video, host: hostIdentity, room: roomName });
+      // A muted embed starts the spot muted too; a viewer who turns its sound
+      // on wants the stream's sound as well.
+      spotPlaying = true;
+      const spot = await playLivePreroll({ wrapper, video, host: hostIdentity, room: roomName, muted: wantMuted });
+      if (spot?.soundOn) wantMuted = false;
     } finally {
+      spotPlaying = false;
       chrome.forEach((node, i) => { node.style.display = shown[i]; });
     }
   }
 
   // --- connect -------------------------------------------------------------
-  const room = new Room({ adaptiveStream: true, dynacast: true });
+  room = new Room({ adaptiveStream: true, dynacast: true });
 
   // Read-only stream chat beside / over the picture (liveChat.js). Mounted
   // before connecting so no message sent during the join is missed.
@@ -302,6 +363,7 @@ export async function initLiveSession({ roomName, apiBase, lkUrl, host = null, w
       setLive(true);
     } else if (track.kind === Track.Kind.Audio) {
       track.attach(audioSink);
+      audioSink.muted = wantMuted; // attach() just unmuted it
     }
   };
 
@@ -313,16 +375,11 @@ export async function initLiveSession({ roomName, apiBase, lkUrl, host = null, w
       if (p.identity === hostIdentity) setLive(false);
       updateViewers(room);
     })
-    .on(RoomEvent.AudioPlaybackStatusChanged, () => {
-      // Browser blocked autoplaying audio → surface a tap-to-enable button.
-      unmute.style.display = room.canPlaybackAudio ? 'none' : 'block';
-    })
+    // Browser blocked autoplaying audio → surface a tap-to-enable button.
+    .on(RoomEvent.AudioPlaybackStatusChanged, syncUnmute)
     .on(RoomEvent.Disconnected, () => setLive(false));
 
-  unmute.addEventListener('click', async () => {
-    try { await room.startAudio(); } catch { /* ignore */ }
-    unmute.style.display = room.canPlaybackAudio ? 'none' : 'block';
-  });
+  unmute.addEventListener('click', () => setMuted(false));
 
   await room.connect(lk, token);
   updateViewers(room);
@@ -346,8 +403,9 @@ export async function initLiveSession({ roomName, apiBase, lkUrl, host = null, w
     if (hostPresent) placeholder.textContent = 'Stream is starting…';
   }
 
-  // Respect an explicit `?mute=1` by leaving audio muted until a tap.
-  if (muted) unmute.style.display = 'block';
+  // `?mute=1`: the sound stays off until a tap or an `unmute` message.
+  audioSink.muted = wantMuted;
+  if (wantMuted) unmute.style.display = 'block';
 
   return room;
 }
