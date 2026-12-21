@@ -450,6 +450,24 @@ describe('sound and the pre-roll', () => {
     expect(audioSink().muted).toBe(true);
     expect(unmute().style.display).toBe('block');
   });
+
+  it('an unmute message during the spot unmutes it, and a browser refusing to play leaves it be', async () => {
+    hangouts();
+    let during;
+    lk.preroll.mockImplementation(async () => {
+      video.muted = true; // the spot started muted (mute=1)
+      const play = vi.spyOn(video, 'play').mockRejectedValue(new Error('NotAllowedError'));
+      send({ type: 'unmute' });
+      await Promise.resolve();
+      await Promise.resolve();
+      during = { muted: video.muted, played: play.mock.calls.length, button: unmute().style.display };
+      play.mockRestore();
+      return { soundOn: false };
+    });
+    await initLiveSession({ roomName: 'r', host: 'badadib', watermark: false, muted: true });
+    expect(during).toEqual({ muted: false, played: 1, button: 'none' });
+    expect(audioSink().muted).toBe(false);
+  });
 });
 
 describe('the fullscreen button', () => {
