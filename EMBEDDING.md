@@ -82,6 +82,10 @@ keeps the logo.
 - `noscroll=1` - **Optional**: Disables all scrollbars inside the iframe (perfect for fixed-size containers)
 - `strict=1` - **Optional, for checking only**: play only from the source the server assigned to this video, with no fallback and no sponsor break. That is the S3 copy for an archived video, or the hotnode for a hot one. If that source fails, playback fails, which is the point. A video without an S3 copy has no single assigned source and plays as usual. The API's `strict` field says whether strict playback is on. The S3 migrator's preview uses it; viewers shouldn't.
 
+### Turned videos
+
+A creator can turn a video that lies on its side in the edit window on 3Speak. The player does it by itself, and the shape it reports to your page (`3speak-player-ready`) is the turned one, so there is nothing to do for an embed. The file stays as it was uploaded: an app that plays the stream in its own player turns the picture by `rotation` from `/api/embed` and `/api/watch` (0, 90, 180 or 270 degrees clockwise).
+
 ### Layout Parameter (for Mobile Apps)
 
 **Problem:** Mobile apps (iOS, Android, React Native, Flutter) often can't dynamically adjust iframe sizes based on video orientation. This causes scrollbars or awkward layouts.

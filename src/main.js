@@ -9,6 +9,7 @@ import { setTipVideo } from './tipButton';
 import { createScrubPreview } from './scrubPreview';
 import { createHeatmap } from './heatmapBar';
 import { createDoubleTapSeek } from './doubleTapSeek';
+import { createPictureTurn } from './pictureTurn';
 import { createAdBreak } from './adBreak';
 import { createTimelineUI } from './timelineUI';
 import { sanitizeTimeline } from '../timeline.js';
@@ -43,6 +44,7 @@ let player;
 let scrubPreview = null; // YouTube-style low-res seek-bar preview (created with the player)
 let scrubPreviewEnabled = true; // on by default; disable with ?preview=0/false/no
 let heatmapBar = null; // "most replayed" seek-bar heatmap (created with the player)
+let pictureTurn = null; // turns a video its creator marked as lying on its side (created with the player)
 // The creator's chapters + link toasters (src/timelineUI.js), created with the player.
 let timelineUI = null;
 let timelineLoad = 0; // guards a late /api/timeline answer against a newer video
@@ -298,6 +300,13 @@ function initializePlayer() {
     displayCurrentQuality: true,
   });
 
+  pictureTurn = createPictureTurn({
+    box: player.el(),
+    inSpot: () => adBreak.resolved && adBreak.isInside(player.currentTime()),
+    onChange: () => handleAspectRatio(true),
+  });
+  if (currentVideoData) applyRotation(currentVideoData);
+
   // YouTube-style scrub preview above the seek bar (only meaningful when the
   // control bar / seek bar is present). A video already loaded before this
   // point gets its source applied immediately.
@@ -306,6 +315,7 @@ function initializePlayer() {
       scrubPreview = createScrubPreview(player);
       if (currentVideoData && currentVideoData.videoUrl) {
         scrubPreview.setSource(currentVideoData.videoUrl);
+        scrubPreview.setRotation(pictureTurn.rotation);
       }
     } catch (e) {
       console.warn('Scrub preview init failed:', e);
@@ -831,6 +841,7 @@ function initializePlayer() {
     adBreak.noteTime(currentTime);
     jumpSpentSpot(false);   // arrived, not moved — see jumpSpentSpot
     armBoundary();
+    if (adBreak.resolved) pictureTurn.follow(() => !player.paused());
 
     // Watch-duration heartbeat — timeupdate only fires while the video is
     // genuinely advancing (not when paused), so it doubles as our "still
@@ -1324,7 +1335,7 @@ function initializePlayer() {
           document.exitPictureInPicture().catch(function(err) {
             debugLog('Exit PiP failed:', err.message);
           });
-        } else if (videoEl && videoEl.requestPictureInPicture) {
+        } else if (videoEl && videoEl.requestPictureInPicture && !pictureTurn.rotation) {
           videoEl.requestPictureInPicture().catch(function(err) {
             debugLog('Enter PiP failed:', err.message);
           });
@@ -1534,6 +1545,7 @@ async function loadPlaylistAudio(item, list, api) {
   currentVideoData = null;
   audioItem = item;
   adBreak.reset();
+  applyRotation(null);
   resetTicker();
   applyTimeline(null);
   setTipVideo(player, null);
@@ -2916,6 +2928,21 @@ function watchBeat(useBeacon) {
   }
 }
 
+/* The creator's turn of the picture (`rotation`, set in 3Speak's edit window).
+ *
+ * The system's own full screen and Picture-in-Picture play the file as it is, on its
+ * side. So a turned video offers no Picture-in-Picture, and where a phone would hand
+ * full screen to the system player (iPhone) it fills the page instead. Not in an
+ * iframe: there the page IS the frame, and the button would do nothing. */
+function applyRotation(videoData) {
+  if (!pictureTurn) return;
+  pictureTurn.set(Number(videoData && videoData.rotation) || 0);
+  const turned = pictureTurn.rotation !== 0;
+  player.options_.preferFullWindow = turned && window.parent === window;
+  player.disablePictureInPicture(turned);
+  if (scrubPreview) scrubPreview.setRotation(pictureTurn.rotation);
+}
+
 // Load video into player
 async function loadVideoFromData(videoData) {
   if (!player) {
@@ -2945,6 +2972,7 @@ async function loadVideoFromData(videoData) {
   // URL, because no ad is always better than no video.
   adBreak.reset();
   resetTicker();
+  applyRotation(videoData); // after the reset: the last video's spot says nothing about this one
   applyTimeline(videoData);
   let primaryUrl = videoData.videoUrl;
   try {
@@ -3123,8 +3151,11 @@ const SPOT_EDGE_S = 0.5;
 function handleAspectRatio(fromResize) {
   if (!player) return;
   
-  const videoWidth = player.videoWidth();
-  const videoHeight = player.videoHeight();
+  // As it is on screen: a quarter turn makes a portrait file a landscape picture.
+  pictureTurn.update();
+  const turned = pictureTurn.quarter;
+  const videoWidth = turned ? player.videoHeight() : player.videoWidth();
+  const videoHeight = turned ? player.videoWidth() : player.videoHeight();
   
   // If the browser hasn't parsed the HLS stream yet, dimensions are 0
   // This is a race condition bug - wait for the next frame to try again

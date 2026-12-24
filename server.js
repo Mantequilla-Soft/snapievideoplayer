@@ -12,6 +12,7 @@ const retention = require('./retention');
 const { audioEmbedFields } = require('./audioEmbed');
 const { videoPlaylist } = require('./videoPlaylist');
 const { ownerIsPro, proOwners } = require('./proOwner');
+const { rotationOf } = require('./rotation');
 const { clientIp, isTrustedProxy } = require('./clientIp');
 
 const app = express();
@@ -1177,7 +1178,8 @@ app.get('/api/watch', async (req, res) => {
       const response = {
         cid: videoCdn,
         thumbnail: thumbnailCdn,
-        views: video.views || 0
+        views: video.views || 0,
+        rotation: result.isPlaceholder ? 0 : rotationOf(video)
       };
       if (isEmbed) Object.assign(response, { short: video.short || false, ...storyFields(video) });
 
@@ -1217,6 +1219,8 @@ app.get('/api/watch', async (req, res) => {
         strict: play.strict, // from the assigned source only (strictPlayback)
         // 3Speak Pro owner: the player shows no 3Speak logo (proOwner.js).
         ownerPro,
+        // Degrees clockwise the player turns the picture (rotation.js). Never the notice's.
+        rotation: result.isPlaceholder ? 0 : rotationOf(video),
         videoUrl: proxiedManifest(result.urls.primary, 'hls', play),
         // /hls races every gateway internally, so the player needs no separate fallback
         // chain. Equal fallbacks make the SDK drop them (it skips any === videoUrl) and
@@ -1250,6 +1254,8 @@ app.get('/api/watch', async (req, res) => {
         strict: play.strict, // from the assigned source only (strictPlayback)
         // 3Speak Pro owner: the player shows no 3Speak logo (proOwner.js).
         ownerPro,
+        // Degrees clockwise the player turns the picture (rotation.js). Never the notice's.
+        rotation: result.isPlaceholder ? 0 : rotationOf(video),
         thumbnail: video.thumbnail
           ? transformIPFSUrl(video.thumbnail)
           : `${process.env.IPFS_GATEWAY}/${process.env.DEFAULT_THUMBNAIL_CID}`,
@@ -1326,6 +1332,7 @@ app.get('/api/embed', async (req, res) => {
         thumbnail: thumbnailCdn,
         short: video.short || false,
         views: video.views || 0,
+        rotation: result.isPlaceholder ? 0 : rotationOf(video),
         ...storyFields(video)
       });
     }
@@ -1377,6 +1384,8 @@ app.get('/api/embed', async (req, res) => {
       strict: play.strict, // from the assigned source only (strictPlayback)
       // 3Speak Pro owner: the player shows no 3Speak logo (proOwner.js).
       ownerPro,
+      // Degrees clockwise the player turns the picture (rotation.js). Never the notice's.
+      rotation: result.isPlaceholder ? 0 : rotationOf(video),
       videoUrl: proxiedManifest(result.urls.primary, 'hls', play),
       // /hls races every gateway internally, so equal fallbacks make the SDK drop its
       // separate chain and fire its fatal error promptly — see the /api/watch blocks.

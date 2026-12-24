@@ -78,6 +78,7 @@ describe('GET /api/embed: published video', () => {
       isPlaceholder: false,
       strict: false,
       ownerPro: false,
+      rotation: 0,
       videoUrl: viaHls(MASTER),
       videoUrlFallback1: viaHls(MASTER),
       videoUrlFallback2: viaHls(MASTER),
@@ -235,6 +236,7 @@ describe('GET /api/embed: 24h stories', () => {
       isPlaceholder: false,
       strict: false,
       ownerPro: false,
+      rotation: 0,
       videoUrl: viaHls(MASTER),
       story: true,
       storyExpiresAt: at.toISOString(),
@@ -302,6 +304,7 @@ describe('GET /api/embed: mobile info response (info=true)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       cid: viaHls(MASTER, 'hls/manifest.m3u8'),
+      rotation: 0,
       thumbnail: `${HOT}/QmMobThumb`,
       short: true,
       views: 3,
@@ -314,6 +317,7 @@ describe('GET /api/embed: mobile info response (info=true)', () => {
     const res = await request(app).get('/api/embed?v=badadib/mob-proc&info=true');
     expect(res.body).toEqual({
       cid: viaHls('https://gw.test/ipfs/QmProcessing/manifest.m3u8', 'hls/manifest.m3u8'),
+      rotation: 0,
       thumbnail: `${HOT}/QmDefaultThumb`,
       short: false,
       views: 0,
@@ -326,6 +330,7 @@ describe('GET /api/embed: mobile info response (info=true)', () => {
     const res = await request(app).get('/api/embed?v=badadib/mob-story&info=true');
     expect(res.body).toEqual({
       cid: STORY_CLIP,
+      rotation: 0,
       thumbnail: STORY_POSTER,
       short: false,
       views: 3,

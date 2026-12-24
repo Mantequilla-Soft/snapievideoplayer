@@ -12,7 +12,7 @@ import Hls from 'hls.js';
  * so scrubbing the preview can't disturb playback.
  *
  * @param {import('video.js').Player} player  the main video.js player
- * @returns {{ setSource(url:string):void, setLabel(fn:Function):void, destroy():void }}
+ * @returns {{ setSource(url:string):void, setRotation(degrees:number):void, setLabel(fn:Function):void, destroy():void }}
  */
 export function createScrubPreview(player) {
   const playerEl = player.el();
@@ -176,6 +176,11 @@ export function createScrubPreview(player) {
 
   return {
     setSource,
+    /** The creator's turn of the picture, in degrees clockwise (see pictureTurn.js). */
+    setRotation(degrees) {
+      wrap.classList.toggle('is-quarter-turned', degrees % 180 !== 0);
+      vid.style.transform = degrees ? `rotate(${degrees}deg)` : '';
+    },
     /** Label the preview with fn(fraction of the bar), e.g. the chapter title. */
     setLabel(fn) { labelFor = typeof fn === 'function' ? fn : null; },
     destroy() {

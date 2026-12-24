@@ -259,3 +259,15 @@ describe('destroy', () => {
     expect(removed.querySelector('.scrub-preview-time').textContent).toBe('0:50');
   });
 });
+
+describe('a turned video', () => {
+  it('turns with the picture, a quarter turn in a frame laid on its side', () => {
+    preview.setRotation(270);
+    expect(vid().style.transform).toBe('rotate(270deg)');
+    expect(wrap().classList.contains('is-quarter-turned')).toBe(true);
+    preview.setRotation(180);
+    expect(wrap().classList.contains('is-quarter-turned')).toBe(false);
+    preview.setRotation(0);
+    expect(vid().style.transform).toBe('');
+  });
+});

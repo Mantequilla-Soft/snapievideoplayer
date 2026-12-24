@@ -81,6 +81,7 @@ export class FakePlayer {
     fn('scrubbing', function () { return this.s.scrubbing; });
     fn('getCache', function () { return { currentTime: this.s.cacheTime ?? this.s.currentTime }; });
     fn('isFullscreen', function () { return this.s.fullscreen; });
+    fn('disablePictureInPicture', () => {});
     fn('requestFullscreen', function () { this.s.fullscreen = true; });
     fn('exitFullscreen', function () { this.s.fullscreen = false; });
     fn('play', function () {
@@ -253,7 +254,7 @@ export const modules = {
   scrubPreview: () => ({
     createScrubPreview: () => {
       if (hub.scrubThrows) throw new Error('scrub boom');
-      hub.scrub = { setSource: vi.fn(), setLabel: vi.fn() };
+      hub.scrub = { setSource: vi.fn(), setRotation: vi.fn(), setLabel: vi.fn() };
       return hub.scrub;
     },
   }),

@@ -365,6 +365,23 @@ body.layout-fill .vjs-control-bar {
   width: 100% !important;
 }
 
+/* A video its creator marked as lying on its side (src/pictureTurn.js). --turn-w and
+   --turn-h are the player's own sides, swapped for a quarter turn. The selector has to
+   beat every layout's .vjs-tech rule above. */
+body .video-js.vjs-picture-turned .vjs-tech,
+body .video-js.vjs-picture-turned .vjs-shadow-clean {
+  position: absolute !important;
+  inset: auto !important;
+  top: 50% !important;
+  left: 50% !important;
+  width: var(--turn-w) !important;
+  height: var(--turn-h) !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: contain !important;
+  transform: translate(-50%, -50%) rotate(var(--turn)) !important;
+}
+
 /* Muted Autoplay Info Button */
 .vjs-muted-autoplay-info {
   position: absolute;
@@ -931,6 +948,13 @@ body.tv-fullscreen-mode .vjs-tech {
   height: 90px;                  /* 16:9 */
   object-fit: cover;
   background: #000;
+}
+
+/* Turned a quarter: laid out upright and pulled back into the same 160x90 box. */
+.scrub-preview.is-quarter-turned .scrub-preview-video {
+  width: 90px;
+  height: 160px;
+  margin: -35px 35px;
 }
 
 .scrub-preview-time {
