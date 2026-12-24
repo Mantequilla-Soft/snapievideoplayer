@@ -89,6 +89,7 @@ describe('GET /api/watch: legacy video, web player response', () => {
       isPlaceholder: false,
       strict: false,
       ownerPro: false,
+      rotation: 0,
       thumbnail: 'https://gw.test/ipfs/QmLegacyThumb',
       videoUrl: viaHls(MASTER),
       videoUrlFallback1: viaHls(MASTER),
@@ -225,6 +226,7 @@ describe('GET /api/watch: mobile info response (info=true)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       cid: viaHls(MASTER, 'hls/manifest.m3u8'),
+      rotation: 0,
       thumbnail: `${HOT}/QmLegacyThumb`,
       views: 7,
     });
@@ -260,6 +262,7 @@ describe('GET /api/watch: mobile info response (info=true)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       cid: viaHls(MASTER, 'hls/manifest.m3u8'),
+      rotation: 0,
       thumbnail: `${HOT}/QmEmbedThumb`,
       views: 3,
       short: true,
@@ -298,6 +301,7 @@ describe('GET /api/watch: embed fallback, web player response', () => {
       isPlaceholder: false,
       strict: false,
       ownerPro: false,
+      rotation: 0,
       videoUrl: viaHls(MASTER),
       videoUrlFallback1: viaHls(MASTER),
       videoUrlFallback2: viaHls(MASTER),
