@@ -287,6 +287,40 @@ describe('a playlist of videos behind a video id', () => {
     expect(player.hasStartedWatchSession).toBe(false);
     expect(player.el().querySelector('.vjs-playlist-pos').textContent).toBe('2 / 2');
   });
+  it('a quality left out after a decode error in one video is allowed again in the next', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { fetch, player } = await boot({
+      url: '/watch?v=badadib/pl1&mode=iframe',
+      routes: { '/api/watch': watchRoute, '/api/playlist': { body: LIST } },
+    });
+    const pl = (height, bandwidth) => ({ attributes: { RESOLUTION: { height }, BANDWIDTH: bandwidth } });
+    const playing720 = () => {
+      const playlists = [pl(1080, 6500000), pl(720, 3500000), pl(480, 1800000)];
+      player.techObj.vhs = {
+        playlists: { main: { playlists }, media: () => playlists[1] },
+        selectPlaylist: () => playlists.find((p) => !p.disabled),
+      };
+      return playlists;
+    };
+    playing720();
+    player.s.error = { code: 3, message: 'decode' };
+    player.trigger('error');
+    expect(state()).toBe('Retrying in another quality...');
+
+    player.trigger('ended');
+    for (let i = 0; i < 40; i++) await Promise.resolve();
+    expect(calls(fetch, '/api/watch').at(-1)[0]).toBe('/api/watch?v=badadib/two');
+
+    const next = playing720();
+    player.trigger('loadstart');
+    player.techObj.vhs.selectPlaylist();
+    expect(next.map((p) => !!p.disabled)).toEqual([false, false, false]);
+    player.trigger('error');
+    expect(state()).toBe('Retrying in another quality...');
+  });
+
   it('a mixed playlist starting with an audio plays it with its cover, counts a listen not a view, then the video', async () => {
     const AUDIO_API = 'https://audio.3speak.tv';
     const MIXED = {
