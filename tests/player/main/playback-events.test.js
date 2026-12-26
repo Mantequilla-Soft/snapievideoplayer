@@ -403,6 +403,176 @@ describe('error', () => {
   });
 });
 
+describe('error: a quality the decoder refuses', () => {
+  const quiet = () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  };
+  const pl = (height, bandwidth) => ({ attributes: { RESOLUTION: { width: Math.round(height * 16 / 9), height }, BANDWIDTH: bandwidth } });
+  // A fresh VHS handler per source load, playing `current` (an index into 1080/720/480).
+  const vhsPlaying = (player, current) => {
+    const playlists = [pl(1080, 6500000), pl(720, 3500000), pl(480, 1800000)];
+    player.techObj.vhs = {
+      playlists: { main: { playlists }, media: () => playlists[current] },
+      selectPlaylist: () => playlists.find((p) => !p.disabled),
+    };
+    return playlists;
+  };
+  const decodeError = (player) => {
+    player.s.error = { code: 3, message: 'PIPELINE_ERROR_DECODE' };
+    player.trigger('error');
+  };
+
+  it('plays on from the same second without the quality that failed', async () => {
+    quiet();
+    const { player } = await boot();
+    const playing = player.s.source;
+    player.hasStarted = vi.fn(() => true);
+    vhsPlaying(player, 1);
+    player.s.currentTime = 42;
+    decodeError(player);
+
+    expect(player.src).toHaveBeenLastCalledWith([playing]);
+    expect(state()).toBe('Retrying in another quality...');
+    expect(document.querySelector('.vjs-codec-error-overlay')).toBeNull();
+    expect(console.warn).toHaveBeenCalledWith('[3Speak Player] MEDIA_ERR_DECODE in', '720p@3500000', '- playing on without that quality');
+
+    // The reload's new VHS handler never picks 720p, not even first.
+    const fresh = vhsPlaying(player, 2);
+    player.trigger('loadstart');
+    expect(player.techObj.vhs.selectPlaylist()).toBe(fresh[0]);
+    expect(fresh.map((p) => !!p.disabled)).toEqual([false, true, false]);
+
+    // The start-quality pick keeps 720p off too.
+    player.qualityList = [
+      { height: 1080, bitrate: 6500000, enabled: true },
+      { height: 720, bitrate: 3500000, enabled: true },
+      { height: 480, bitrate: 1800000, enabled: true },
+    ];
+    player.play.mockClear();
+    player.trigger('loadedmetadata');
+    expect(player.qualityList.map((q) => q.enabled)).toEqual([true, false, true]);
+    expect(player.currentTime).toHaveBeenCalledWith(42);
+    player.trigger('seeked');
+    expect(player.play).toHaveBeenCalled();
+  });
+
+  it('picks the middle of the qualities that are left', async () => {
+    quiet();
+    const { player } = await boot();
+    const playlists = [pl(1080, 6500000), pl(720, 3500000), pl(540, 2500000), pl(480, 1800000), pl(360, 900000)];
+    player.techObj.vhs = { playlists: { main: { playlists }, media: () => playlists[1] } };
+    decodeError(player);
+    player.qualityList = playlists.map((p) => ({ height: p.attributes.RESOLUTION.height, bitrate: p.attributes.BANDWIDTH, enabled: true }));
+    player.trigger('loadedmetadata');
+    // Left: 1080, 540, 480, 360 -> the middle one is 480 (index 3).
+    expect(player.qualityList.map((q) => q.enabled)).toEqual([false, false, false, true, false]);
+  });
+
+  it('leaves out each failing quality in turn, then tries the gateway, then shows the codec card', async () => {
+    quiet();
+    const { player } = await boot({ video: videoFixture({ videoUrlFallback1: FALLBACK_URL }) });
+    vhsPlaying(player, 1);
+    decodeError(player);
+    expect(state()).toBe('Retrying in another quality...');
+    vhsPlaying(player, 0);
+    decodeError(player);
+    expect(state()).toBe('Retrying in another quality...');
+
+    // 480p is the last one left: no more quality retries, the backup gateway is next.
+    vhsPlaying(player, 2);
+    decodeError(player);
+    expect(player.src).toHaveBeenLastCalledWith({ src: FALLBACK_URL, type: 'application/x-mpegURL' });
+    expect(state()).toBe('Retrying with different gateway...');
+
+    decodeError(player);
+    expect(player.el().querySelectorAll('.vjs-codec-error-overlay')).toHaveLength(1);
+    expect(state()).toBe('Decode Error - See Console');
+  });
+
+  it('does not resume a video that never started, and needs no seek at 0', async () => {
+    quiet();
+    vi.useFakeTimers();
+    const { player } = await boot();
+    player.hasStarted = vi.fn(() => false);
+    vhsPlaying(player, 1);
+    decodeError(player);
+    player.play.mockClear();
+    player.currentTime.mockClear();
+    player.trigger('loadedmetadata');
+    vi.advanceTimersByTime(1000);
+    expect(player.currentTime).not.toHaveBeenCalledWith(0);
+    expect(player.play).not.toHaveBeenCalled();
+  });
+
+  it('a started video resumes on the timer when no seek is needed', async () => {
+    quiet();
+    vi.useFakeTimers();
+    const { player } = await boot();
+    vhsPlaying(player, 1);
+    decodeError(player);
+    player.play.mockClear();
+    player.trigger('loadedmetadata');
+    vi.advanceTimersByTime(1000);
+    expect(player.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refused play() after the reload is swallowed: the viewer can press play', async () => {
+    quiet();
+    vi.useFakeTimers();
+    const { player } = await boot();
+    vhsPlaying(player, 1);
+    player.s.currentTime = 30;
+    decodeError(player);
+    player.playResults.push(new Error('NotAllowedError'));
+    const rejected = vi.fn();
+    window.addEventListener('unhandledrejection', rejected);
+    player.trigger('loadedmetadata');
+    player.trigger('seeked');
+    await Promise.resolve();
+    await Promise.resolve();
+    window.removeEventListener('unhandledrejection', rejected);
+    expect(player.play).toHaveBeenCalled();
+    expect(rejected).not.toHaveBeenCalled();
+    expect(player.paused()).toBe(true);
+  });
+
+  it('keeps the old path when there is nothing to retry with', async () => {
+    quiet();
+    // Native HLS: no VHS playlists.
+    const { player } = await boot();
+    decodeError(player);
+    expect(player.el().querySelector('.vjs-codec-error-overlay')).not.toBeNull();
+
+    // No source left to reload.
+    const { player: p2 } = await boot();
+    vhsPlaying(p2, 1);
+    p2.s.source = null;
+    decodeError(p2);
+    expect(p2.el().querySelector('.vjs-codec-error-overlay')).not.toBeNull();
+
+    // A tech that throws.
+    const { player: p3 } = await boot();
+    p3.tech.mockImplementation(() => { throw new Error('gone'); });
+    decodeError(p3);
+    expect(p3.el().querySelector('.vjs-codec-error-overlay')).not.toBeNull();
+    expect(() => p3.trigger('loadstart')).not.toThrow();
+  });
+
+  it('reloads the whole source chain with the playing one first', async () => {
+    quiet();
+    const { player } = await boot();
+    const a = { src: 'https://a/m.m3u8', type: 'application/x-mpegURL' };
+    const b = { src: 'https://b/m.m3u8', type: 'application/x-mpegURL' };
+    player.s.source = b;
+    player.currentSources = vi.fn(() => [a, b]);
+    vhsPlaying(player, 1);
+    decodeError(player);
+    expect(player.src).toHaveBeenLastCalledWith([b, a]);
+  });
+});
+
 describe('timeupdate: periodic buffer cleanup on a Mac', () => {
   it('drops what is more than 10 s behind, at most every 5 s of playback', async () => {
     const { player } = await boot({ platform: 'MacIntel', maxTouchPoints: 0 });

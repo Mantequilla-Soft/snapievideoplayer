@@ -17,6 +17,7 @@ import { sanitizeTimeline } from '../timeline.js';
 // video.js/VHS and is not touched by this.
 import Hls from 'hls.js';
 import { installSourceReport, setReportContext } from './sourceReport.js';
+import { createRenditionGuard, renditionKey, reloadSources, fallbackUrl } from './renditionGuard.js';
 
 // Tell an embedding page where each playlist and segment really came from (S3,
 // the hotnode or an IPFS gateway). Only in an iframe; see sourceReport.js.
@@ -143,6 +144,8 @@ const adBreak = createAdBreak();
 }());
 let heatmapEnabled = true; // on by default; disable with ?heatmap=0/false/no
 let currentVideoData = null;
+// Qualities this video could not decode; left out of every pick until the next video.
+const renditionGuard = createRenditionGuard();
 let isDebugMode = false;
 let shouldAutoplay = false;
 let shouldShowControls = true; // Controls visible by default
@@ -459,11 +462,18 @@ function initializePlayer() {
     // PERFORMANCE: Start at mid-quality instead of lowest (like JW Player)
     try {
       const qualityLevels = player.qualityLevels();
-      if (qualityLevels && qualityLevels.length > 2) {
-        const midQuality = Math.floor(qualityLevels.length / 2);
+      // A quality this video could not decode stays off; the middle one is picked
+      // from the qualities that are left.
+      const usable = [];
+      for (let i = 0; qualityLevels && i < qualityLevels.length; i++) {
+        if (renditionGuard.has(renditionKey(qualityLevels[i]))) qualityLevels[i].enabled = false;
+        else usable.push(i);
+      }
+      if (usable.length > 2) {
+        const midQuality = usable[Math.floor(usable.length / 2)];
         
         // Enable mid-quality level
-        for (let i = 0; i < qualityLevels.length; i++) {
+        for (const i of usable) {
           qualityLevels[i].enabled = (i === midQuality);
         }
         
@@ -713,13 +723,14 @@ function initializePlayer() {
         }
 
         // After 3 stalls, try fallback gateway if available
-        if (player.stallCount >= 3 && currentVideoData && currentVideoData.videoUrlFallback && !player.triedFallback) {
-          console.warn('[3Speak Player] Too many stalls - switching to fallback gateway:', currentVideoData.videoUrlFallback);
+        const stallFallback = fallbackUrl(currentVideoData);
+        if (player.stallCount >= 3 && stallFallback && !player.triedFallback) {
+          console.warn('[3Speak Player] Too many stalls - switching to fallback gateway:', stallFallback);
           player.triedFallback = true;
           player.stallCount = 0;
 
           player.src({
-            src: currentVideoData.videoUrlFallback,
+            src: stallFallback,
             type: 'application/x-mpegURL'
           });
 
@@ -1043,12 +1054,17 @@ function initializePlayer() {
       console.error('🔴 MEDIA_ERR_DECODE detected');
       console.error('Possible causes: 1) Codec incompatibility (HEVC) 2) Corrupted segments 3) CORS issues 4) Network problems');
       
-      // First, try fallback gateway - might be corrupted segments on this gateway
-      if (currentVideoData && currentVideoData.videoUrlFallback && !player.triedFallback) {
-        console.log('[3Speak Player] MEDIA_ERR_DECODE - Trying fallback gateway:', currentVideoData.videoUrlFallback);
+      // First, play on without the quality that failed: a hardware decoder can refuse one
+      // rendition (e.g. an H.264 level that does not exist) while the others play fine.
+      if (retryWithoutFailingRendition()) return;
+
+      // Then try the fallback gateway - might be corrupted segments on this gateway
+      const decodeFallback = fallbackUrl(currentVideoData);
+      if (decodeFallback && !player.triedFallback) {
+        console.log('[3Speak Player] MEDIA_ERR_DECODE - Trying fallback gateway:', decodeFallback);
         player.triedFallback = true;
         player.src({
-          src: currentVideoData.videoUrlFallback,
+          src: decodeFallback,
           type: 'application/x-mpegURL'
         });
         player.load();
@@ -1064,12 +1080,13 @@ function initializePlayer() {
     }
     
     // If error is CORS/network related and we have a fallback, try it
-    if (currentVideoData && currentVideoData.videoUrlFallback && !player.triedFallback) {
+    const networkFallback = fallbackUrl(currentVideoData);
+    if (networkFallback && !player.triedFallback) {
       debugLog('Trying fallback gateway...');
-      console.log('[3Speak Player] Network/CORS error - Trying fallback gateway:', currentVideoData.videoUrlFallback);
+      console.log('[3Speak Player] Network/CORS error - Trying fallback gateway:', networkFallback);
       player.triedFallback = true;
       player.src({
-        src: currentVideoData.videoUrlFallback,
+        src: networkFallback,
         type: 'application/x-mpegURL'
       });
       player.load();
@@ -1082,6 +1099,11 @@ function initializePlayer() {
   // Log when player starts loading a source
   player.on('loadstart', function() {
     debugLog('Loadstart - Current source:', player.currentSrc());
+    // Every source load builds a new VHS handler; keep left-out qualities out of its picks.
+    try {
+      const tech = player.tech({ IWillNotUseThisInPlugins: true });
+      renditionGuard.guardSelector(tech && tech.vhs);
+    } catch (_) { /* no VHS (native HLS): nothing to guard */ }
   });
 
   // Log when data is loaded
@@ -1544,6 +1566,7 @@ async function loadPlaylistAudio(item, list, api) {
   player.watch = null;
   currentVideoData = null;
   audioItem = item;
+  renditionGuard.reset();
   adBreak.reset();
   applyRotation(null);
   resetTicker();
@@ -2958,6 +2981,7 @@ async function loadVideoFromData(videoData) {
   player.hasStartedWatchSession = false;
   player.watch = null;
   player.triedFallback = false;
+  renditionGuard.reset();
 
   // Set poster/thumbnail if available
   if (videoData.thumbnail) {
@@ -3434,6 +3458,54 @@ function showPlayerMessage(message, subText) {
 // the old bright-red banner).
 function showError(message, subText) {
   renderCenteredOverlay(message, 'Error', subText);
+}
+
+/**
+ * After MEDIA_ERR_DECODE: leave out the quality that was playing and reload at the same
+ * second, so the viewer goes on in a quality the decoder accepts. false when there is
+ * no VHS (native HLS), nothing else to play, or the retries are used up.
+ */
+function retryWithoutFailingRendition() {
+  let loader;
+  try {
+    const tech = player.tech({ IWillNotUseThisInPlugins: true });
+    loader = tech && tech.vhs && tech.vhs.playlists;
+  } catch (_) {
+    return false;
+  }
+  const main = loader && loader.main;
+  if (!main || !Array.isArray(main.playlists) || typeof loader.media !== 'function') return false;
+
+  const failed = renditionKey(loader.media());
+  if (!renditionGuard.exclude(failed, main.playlists.map(renditionKey))) return false;
+
+  const sources = reloadSources(player.currentSource(),
+    typeof player.currentSources === 'function' ? player.currentSources() : []);
+  if (!sources.length) return false;
+
+  const at = player.currentTime() || 0;
+  const wasPlaying = typeof player.hasStarted === 'function' ? player.hasStarted() : true;
+  console.warn('[3Speak Player] MEDIA_ERR_DECODE in', failed, '- playing on without that quality');
+
+  const resume = () => {
+    if (!wasPlaying || !player.paused()) return;
+    const p = player.play();
+    if (p && p.catch) p.catch(() => { /* the viewer can press play */ });
+  };
+  // Listen first, then swap: a quick source can fire loadedmetadata inside src().
+  player.one('loadedmetadata', () => {
+    try {
+      if (at > 0) {
+        player.currentTime(at);
+        player.one('seeked', resume);
+      }
+      setTimeout(resume, 900);
+    } catch (_) { /* the viewer can press play */ }
+  });
+  // src() loads by itself; an extra load() could fire loadedmetadata twice.
+  player.src(sources);
+  updatePlayerState('Retrying in another quality...');
+  return true;
 }
 
 // Show codec/decode error overlay
