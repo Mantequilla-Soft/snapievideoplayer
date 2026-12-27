@@ -17,6 +17,7 @@ import { sanitizeTimeline } from '../timeline.js';
 // video.js/VHS and is not touched by this.
 import Hls from 'hls.js';
 import { installSourceReport, setReportContext } from './sourceReport.js';
+import { createStartAt, splitStart } from './startAt.js';
 import { createRenditionGuard, renditionKey, reloadSources, fallbackUrl } from './renditionGuard.js';
 
 // Tell an embedding page where each playlist and segment really came from (S3,
@@ -42,6 +43,7 @@ try { localStorage.removeItem('3speak_viewer_id'); } catch { /* storage disabled
 
 // Initialize Video.js player
 let player;
+let startAt; // the second the address asks to start at (startAt.js, created with the player)
 let scrubPreview = null; // YouTube-style low-res seek-bar preview (created with the player)
 let scrubPreviewEnabled = true; // on by default; disable with ?preview=0/false/no
 let heatmapBar = null; // "most replayed" seek-bar heatmap (created with the player)
@@ -454,6 +456,8 @@ function initializePlayer() {
   player.on('resize', function() {
     handleAspectRatio(true);
   });
+
+  startAt = createStartAt(player, adBreak);
 
   player.on('loadedmetadata', function() {
     // JW Player approach: Read dimensions and set aspect ratio dynamically
@@ -1479,7 +1483,7 @@ function getUrlParams() {
   const noview = path.includes('/play')
     || ['1', 'true', 'yes'].includes((params.get('noview') || '').toLowerCase());
   return {
-    video: params.get('v'),
+    ...splitStart(params.get('v'), params.get('t')), // video, start (startAt.js)
     type,
     noview,
     // Live OpenPods playback: `?live=<roomName>` streams a running standalone
@@ -3564,7 +3568,7 @@ function showCodecError() {
 // Initialize on DOM ready
 document.addEventListener('DOMContentLoaded', async function() {
   // 1. FIRST: Get URL parameters and apply classes BEFORE initializing player
-  const { video, type, noview, live, api, lk, mode, layout, debug, noscroll, autoplay, controls, tvmode, mute, loop, captions, preview, heatmap, strict } = getUrlParams();
+  const { video, start, type, noview, live, api, lk, mode, layout, debug, noscroll, autoplay, controls, tvmode, mute, loop, captions, preview, heatmap, strict } = getUrlParams();
 
   // Live OpenPods session (`?live=<roomName>`) takes a completely separate
   // path: a WebRTC/LiveKit viewer, NOT the Video.js/HLS pipeline. Branch out
@@ -3834,7 +3838,10 @@ document.addEventListener('DOMContentLoaded', async function() {
   try {
     // Load video into player
     if (firstAudio) await loadPlaylistAudio(playlist.items[playlist.index], firstAudio, playlist.audioApi);
-    else await loadVideoFromData(videoData);
+    else {
+      if (!playlist && !videoData?.isPlaceholder) startAt.set(start);
+      await loadVideoFromData(videoData);
+    }
 
     if (playlist) {
       const { mountPlaylist } = await import('./playlist.js');
