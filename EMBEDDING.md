@@ -55,6 +55,16 @@ https://play.3speak.tv/watch?v=owner/permlink
 https://play.3speak.tv/embed?v=owner/permlink
 ```
 
+### Start at a Moment
+```
+https://play.3speak.tv/watch?v=owner/permlink&mode=iframe&t=59
+https://play.3speak.tv/watch?v=owner/permlink--t59
+```
+Both start the video at second 59 (whole seconds of the creator's own video, sponsor
+spots not counted). Use `&t=` when you write the embed address yourself. Use the second
+form for a plain link in a Hive post or comment: some frontends build the embed address
+from `v` alone and drop the rest of the link.
+
 ### Audio and Audio Playlists (same URL)
 ```
 https://play.3speak.tv/watch?v=owner/<audio post permlink or audio permlink>&mode=iframe
